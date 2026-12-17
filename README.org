@@ -12,7 +12,7 @@ displayed in =font-lock-comment-face= and re-fontify automatically when toggled:
 [[images/static-if-false-example.png]]
 
 ** Grammar requirement
-This mode is built for [[https://github.com/cpoile/tree-sitter-jai][cpoile/tree-sitter-jai]] (branch =structural-rewrite=).
+This mode is built for [[https://github.com/cpoile/tree-sitter-jai][cpoile/tree-sitter-jai]].
 It will *not* work properly with the original =constantitus/tree-sitter-jai=
 grammar or other forks, which use a different tree structure and lack modern
 Jai (beta 0.3.x) syntax.
@@ -24,7 +24,7 @@ Requires Emacs >= 29.1 with tree-sitter ABI 15 support (check with
 With =treesit-install-language-grammar=:
 #+begin_src elisp
 (add-to-list 'treesit-language-source-alist
-             '(jai "https://github.com/cpoile/tree-sitter-jai" "structural-rewrite"))
+             '(jai "https://github.com/cpoile/tree-sitter-jai"))
 #+end_src
 Then run =M-x treesit-install-language-grammar RET jai RET=.
 
