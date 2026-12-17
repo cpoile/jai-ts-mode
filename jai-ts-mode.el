@@ -184,7 +184,8 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
 
     :language 'jai
     :feature 'string
-    '((string) @font-lock-string-face)
+    '((string) @font-lock-string-face
+      (heredoc_body) @font-lock-string-face)
 
     :language 'jai
     :feature 'type
@@ -216,6 +217,8 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
       (break_statement ("break") @font-lock-keyword-face)
       (defer_statement ("defer") @font-lock-keyword-face)
       (switch_case ("case") @font-lock-keyword-face)
+      (push_context_statement "push_context" @font-lock-keyword-face)
+      (cast_v2_expression "cast" @font-lock-keyword-face)
       (cast_expression ("cast") @font-lock-keyword-face)
       (procedure_declaration modifier: ("inline") @font-lock-keyword-face)
       (enum_declaration [("enum_flags") ("enum")] @font-lock-keyword-face)
@@ -295,6 +298,17 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
      '((scope_modifier ["(" ")"] @font-lock-punctuation-face)
        (scope_bind_statement ["(" ")" ","] @font-lock-punctuation-face)))))
 
+(defun jai-ts-mode--overlay-font-lock-rules ()
+  "Highlight overlays when supported by the installed grammar."
+  (when (ignore-errors (treesit-query-compile 'jai '((overlay_directive)) t))
+    (treesit-font-lock-rules
+     :language 'jai
+     :feature 'keyword
+     '((overlay_directive "using" @font-lock-keyword-face))
+     :language 'jai
+     :feature 'operator
+     '((binary_expression "~" @font-lock-operator-face)))))
+
 (defconst jai-ts-mode--defun-function-type-list
   '("procedure_declaration"
     "struct_declaration"
@@ -339,7 +353,8 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
 
       ;; Font-lock
     (setq-local treesit-font-lock-settings
-                (append (jai-ts-mode--scope-font-lock-rules)
+                (append (jai-ts-mode--overlay-font-lock-rules)
+                        (jai-ts-mode--scope-font-lock-rules)
                         jai-ts-mode--font-lock-rules))
     (setq-local treesit-font-lock-feature-list
                 '((comment string)
