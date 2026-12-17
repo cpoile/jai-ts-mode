@@ -144,6 +144,7 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
      ((node-is "}") parent-bol 0)
      ((parent-is "block") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "struct_literal") parent-bol jai-ts-mode-indent-offset)
+     ((parent-is "anonymous_struct_literal") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "if_case_statement") parent-bol 0)  ;; Jai's style is no indent on cases?
      ((parent-is "switch_case") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "if_statement") parent-bol jai-ts-mode-indent-offset)
@@ -268,6 +269,7 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
       (block [("{") ("}")] @font-lock-punctuation-face)
       (struct_or_union_block [("{") ("}")] @font-lock-punctuation-face)
       (struct_literal [("{") ("}")] @font-lock-punctuation-face)
+      (array_literal [("[") ("]") (",")] @font-lock-punctuation-face)
       (anonymous_struct_literal [("{") ("}")] @font-lock-punctuation-face)
       (assignment_parameters [(",")] @font-lock-punctuation-face))
 
@@ -279,6 +281,19 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
     :language 'jai
     :feature 'constant
     '(([(boolean) (null)] @font-lock-constant-face))))
+
+(defun jai-ts-mode--scope-font-lock-rules ()
+  "Return macro highlighting rules when the installed grammar supports scopes."
+  (when (ignore-errors (treesit-query-compile 'jai '((scope_modifier)) t))
+    (treesit-font-lock-rules
+     :language 'jai
+     :feature 'keyword
+     '((scope_modifier "scope" @font-lock-keyword-face)
+       (return_statement modifier: ["invoker" "macro_constant"] @font-lock-keyword-face))
+     :language 'jai
+     :feature 'punctuation
+     '((scope_modifier ["(" ")"] @font-lock-punctuation-face)
+       (scope_bind_statement ["(" ")" ","] @font-lock-punctuation-face)))))
 
 (defconst jai-ts-mode--defun-function-type-list
   '("procedure_declaration"
@@ -323,7 +338,9 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
                 (append "{}()" electric-indent-chars))
 
       ;; Font-lock
-    (setq-local treesit-font-lock-settings jai-ts-mode--font-lock-rules)
+    (setq-local treesit-font-lock-settings
+                (append (jai-ts-mode--scope-font-lock-rules)
+                        jai-ts-mode--font-lock-rules))
     (setq-local treesit-font-lock-feature-list
                 '((comment string)
                   (type keyword number constant pointer-operator)
