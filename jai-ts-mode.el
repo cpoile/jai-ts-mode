@@ -4,7 +4,7 @@
 ;; Author: Christopher Poile
 ;; URL: https://github.com/cpoile/jai-ts-mode
 ;; Keywords: jai languages tree-sitter
-;; Version 0.1.0
+;; Version: 0.1.0
 ;; Package-Requires : ((emacs "29.1"))
 
 ;;; License:
@@ -45,6 +45,7 @@
 
 ;;; Code:
 
+(require 'compile)
 (require 'treesit)
 
 (defgroup jai-ts nil
@@ -59,7 +60,7 @@
   :group 'jai)
 
 (defcustom jai-ts-mode-indent-offset 4
-  "Number of spaces for each indentation step in `go-ts-mode'."
+  "Number of spaces for each indentation step in `jai-ts-mode'."
   :version "29.1"
   :type 'integer
   :safe 'integerp
@@ -145,9 +146,15 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
      ((parent-is "block") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "array_literal") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "struct_literal") parent-bol jai-ts-mode-indent-offset)
+     ((parent-is "anonymous_struct_literal") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "if_case_statement") parent-bol 0)  ;; Jai's style is no indent on cases?
+     ((parent-is "static_if_case_statement") parent-bol 0)
      ((parent-is "switch_case") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "if_statement") parent-bol jai-ts-mode-indent-offset)
+     ((parent-is "static_if_statement") parent-bol jai-ts-mode-indent-offset)
+     ((parent-is "else_clause") parent-bol jai-ts-mode-indent-offset)
+     ((parent-is "for_statement") parent-bol jai-ts-mode-indent-offset)
+     ((parent-is "while_statement") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "named_parameters") parent-bol jai-ts-mode-indent-offset)
      ((match nil "assignment_parameters" nil 1 1) standalone-parent jai-ts-mode-indent-offset)
      ((match ")" "assignment_parameters" nil nil nil) standalone-parent 0)
@@ -161,115 +168,155 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
 
 (defvar jai-ts-mode--font-lock-rules
   (treesit-font-lock-rules
-    :language 'jai
-    :feature 'comment
-    '([(comment) (block_comment)] @font-lock-comment-face
-      (static_if_statement
-       (if_statement_condition_and_consequence
-        (if_condition (boolean "false"))
-        consequence:
-        (statement
-         (block
-          ((statement) @font-lock-comment-face)))))
-      (static_if_statement
-       (if_statement_condition_and_consequence
-        (if_condition (boolean "true"))
-        consequence:
-        (_)
-        alternative:
-        (else_clause
-         (statement
-          (block
-           ((statement) @font-lock-comment-face)))))))
-
-    :language 'jai
-    :feature 'string
-    '((string) @font-lock-string-face)
-
-    :language 'jai
-    :feature 'type
-    `((types (identifier) @font-lock-type-face)
-      (array_type (identifier) @font-lock-type-face)
-      (identifier_type (identifier) @font-lock-type-face)
-      (struct_declaration name: (identifier) @font-lock-type-face)
-      (struct_literal type: (identifier) @font-lock-type-face)
-      (const_declaration name: (identifier) @font-lock-type-face)
-      (enum_declaration name: (identifier) @font-lock-type-face)
-      (member_type (identifier) @font-lock-type-face))
-
-    :language 'jai
-    :feature 'preprocessor
-    '(((compiler_directive) @font-lock-preprocessor-face)
-      (string_directive ("#string") @font-lock-preprocessor-face)
-      (type_literal ("#type") @font-lock-preprocessor-face)
-      ;; If you want to highlight #char, uncomment:
-      ;; ((char_string modifier: "#char" @font-lock-preprocessor-face))
-      )
-
-    :language 'jai
-    :feature 'keyword
-    '((return_statement ("return") @font-lock-keyword-face)
-      (continue_statement ("continue") @font-lock-keyword-face)
-      (for_statement ("for") @font-lock-keyword-face)
-      (while_statement ("while") @font-lock-keyword-face)
-      (using_statement ("using") @font-lock-keyword-face)
-      (break_statement ("break") @font-lock-keyword-face)
-      (defer_statement ("defer") @font-lock-keyword-face)
-      (switch_case ("case") @font-lock-keyword-face)
-      (cast_expression ("cast") @font-lock-keyword-face)
-      (procedure_declaration modifier: ("inline") @font-lock-keyword-face)
-      (enum_declaration [("enum_flags") ("enum")] @font-lock-keyword-face)
-      (struct_or_union [("struct") ("union")] @font-lock-keyword-face)
-      (if_statement [("if")] @font-lock-keyword-face)
-
-      ;; NOTE: I personally like to have these highlighted specifically so they're clear in the code
-      ;;       similar to how Jon has it in his scheme.  But you can change as you like.
-      (if_statement_condition_and_consequence [("then") ("else")] @font-lock-operator-face)
-      (else_clause ("else") @font-lock-operator-face)
-      (if_expression ("ifx") @font-lock-keyword-face)
-      (if_expression [("then") ("else")] @font-lock-operator-face)
-      (auto_cast_expression ("xx") @font-lock-operator-face))
-
-    :language 'jai
-    :feature 'function
-    '((procedure_declaration name: [(identifier) ("operator")] @font-lock-function-name-face)
+   :language 'jai :feature 'comment
+   '([(comment) (block_comment)] @font-lock-comment-face)
+   :language 'jai :feature 'string
+   '([(string) (heredoc_body)] @font-lock-string-face)
+   :language 'jai :feature 'type
+   '((types (identifier) @font-lock-type-face)
+     (struct_declaration name: (identifier) @font-lock-type-face)
+     (enum_declaration name: (identifier) @font-lock-type-face)
+     (struct_literal type: (identifier) @font-lock-type-face)
+     (array_literal type: (identifier) @font-lock-type-face)
+     (const_declaration name: (identifier) @font-lock-type-face))
+   :language 'jai :feature 'preprocessor
+   '([(compiler_directive) "#string"] @font-lock-preprocessor-face)
+   :language 'jai :feature 'function
+   '((procedure_declaration name: (identifier) @font-lock-function-name-face)
      (call_expression function: (identifier) @font-lock-function-call-face)
-     (call_expression
-      function: (member_expression "." (identifier) @font-lock-function-call-face)))
+     (call_expression function: (member_expression "." (identifier) @font-lock-function-call-face)))
+   :language 'jai :feature 'keyword
+   '(["return" "for" "while" "using" "defer" "case" "push_context" "cast"
+      "inline" "enum_flags" "enum" "struct" "union" "if"] @font-lock-keyword-face
+     ("else") @font-lock-operator-face)
+   :language 'jai :feature 'pointer-operator
+   '((pointer_type "*" @font-lock-operator-face)
+     (postfix_dereference) @font-lock-operator-face
+     (for_statement "*" @font-lock-operator-face))
+   :language 'jai :feature 'operator
+   '(["+" "-" "/" "==" "!=" "<=" ">=" "<" ">" "+=" "-=" "=" ":"] @font-lock-operator-face)
+   :language 'jai :feature 'punctuation
+   '(["(" ")" "[" "]" "{" "}" ";"] @font-lock-punctuation-face
+     (array_literal "," @font-lock-punctuation-face)
+     (assignment_parameters "," @font-lock-punctuation-face)
+     (array_type ".." @font-lock-punctuation-face))
+   :language 'jai :feature 'number
+   '([(float) (integer)] @font-lock-number-face)
+   :language 'jai :feature 'constant
+   '([(boolean) (null)] @font-lock-constant-face))
+  "Queries shared by the structural, editor, and earlier parsers.")
 
-    :language 'jai
-    :feature 'pointer-operator
-    '((pointer_type ("*") @font-lock-operator-face)
-      (address ("*") @font-lock-operator-face)
-      (pointer_type ("*") @font-lock-operator-face)
-      (pointer_expression operator: ("<<") @font-lock-operator-face)
-      (member_expression (postfix_dereference) @font-lock-operator-face)
-      (for_statement ("*") @font-lock-operator-face))
+(defconst jai-ts-mode--structural-queries
+  '((comment
+     (static_if_statement condition: (boolean "false") consequence: (block) @font-lock-comment-face)
+     (static_if_statement condition: (boolean "true") alternative: (block) @font-lock-comment-face))
+    (function
+     (procedure_declaration name: (operator_name) @font-lock-function-name-face))
+    (keyword
+     ["ifx" "break" "continue" "remove" "no_inline" "interface" "operator"] @font-lock-keyword-face
+     ["then" "xx"] @font-lock-operator-face
+     (push_context_statement "," (identifier) @font-lock-keyword-face)
+     (scope_modifier (identifier) @font-lock-keyword-face)
+     (return_statement "," (identifier) @font-lock-keyword-face)
+     (using_prefix "," (identifier) @font-lock-keyword-face))
+    (type
+     (member_type member: (identifier) @font-lock-type-face)
+     (parameterized_type (identifier) @font-lock-type-face)
+     (polymorphic_type (identifier) @font-lock-type-face)
+     (tagged_union_kind name: (identifier) @font-lock-variable-name-face))
+    (pointer-operator
+     (for_modifier operator: ["*=" "<="] @font-lock-operator-face)
+     (unary_expression operator: ["*" "<<"] @font-lock-operator-face))
+    (operator
+     ["*" "%" "&" "&~" "|" "^" "~" "!" "&&" "||" "<<" ">>" "<<<" ">>>" "==="
+      "->" "=>" ".." "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=" "<<<=" ">>>=" "&&=" "||="]
+     @font-lock-operator-face)
+    (constant
+     (uninitialized) @font-lock-constant-face)
+    (punctuation
+     [".{" ".[" "::" ",,"] @font-lock-punctuation-face))
+  "Queries specific to the full structural grammar.")
 
-    :language 'jai
-    :feature 'operator
-    '((update_statement ("+=") @font-lock-operator-face)
-      (assignment_statement ("=") @font-lock-operator-face)
-      (binary_expression [("==") ("+") ("+=") ("-") ("-=") (">=")
-                          (">") ("<=") ("<") ("/") ("!=")] @font-lock-operator-face)
-      (variable_declaration [(":") ("=")] @font-lock-operator-face)
-      (procedure_declaration (":") @font-lock-operator-face)
-      (const_declaration (":") @font-lock-operator-face)
-      (for_statement [(",") (":")] @font-lock-operator-face))
+(defconst jai-ts-mode--editor-queries
+  '((comment
+     (static_if_statement (boolean "false") consequence: (block) @font-lock-comment-face)
+     (static_if_statement (boolean "true") alternative: (block) @font-lock-comment-face))
+    (function
+     (procedure_declaration name: "operator" @font-lock-function-name-face))
+    (keyword
+     ((keyword) @font-lock-operator-face
+      (:match "\\`\\(?:then\\|else\\|xx\\)\\'" @font-lock-operator-face))
+     (keyword) @font-lock-keyword-face
+     ["scope" "invoker" "macro_constant" "defer_pop" "only" "except" "map" "no_inline"]
+     @font-lock-keyword-face)
+    (type
+     (parameterized_type (identifier) @font-lock-type-face)
+     (polymorphic_type (identifier) @font-lock-type-face)
+     (tagged_union_kind (identifier) @font-lock-variable-name-face))
+    (pointer-operator
+     (for_modifier operator: ["*=" "<="] @font-lock-operator-face)
+     ("*") @font-lock-operator-face)
+    (operator ("~") @font-lock-operator-face))
+  "Queries specific to the structural editor grammar.")
 
-    :language 'jai
-    :feature 'punctuation
-    '([";" "(" ")" "[" "]" ".." "{" "}" ","]
-      @font-lock-punctuation-face)
+(defconst jai-ts-mode--legacy-queries
+  '((comment
+     (static_if_statement
+      (if_statement_condition_and_consequence
+       (if_condition (boolean "false"))
+       consequence: (statement (block (statement) @font-lock-comment-face))))
+     (static_if_statement
+      (if_statement_condition_and_consequence
+       (if_condition (boolean "true"))
+       alternative: (else_clause (statement (block (statement) @font-lock-comment-face))))))
+    (function
+     (procedure_declaration name: "operator" @font-lock-function-name-face))
+    (type
+     (array_type (identifier) @font-lock-type-face)
+     (identifier_type (identifier) @font-lock-type-face)
+     (member_type (identifier) @font-lock-type-face))
+    (preprocessor (type_literal "#type" @font-lock-preprocessor-face))
+    (keyword
+     ["break" "continue" "ifx"] @font-lock-keyword-face
+     ["then" "xx"] @font-lock-operator-face)
+    (pointer-operator
+     (address "*" @font-lock-operator-face)
+     (pointer_expression operator: "<<" @font-lock-operator-face))
+    (keyword ["scope" "invoker" "macro_constant"] @font-lock-keyword-face)
+    (keyword ("defer_pop") @font-lock-keyword-face)
+    (keyword ["only" "except" "map"] @font-lock-keyword-face)
+    (operator (binary_expression "~" @font-lock-operator-face))
+    (pointer-operator (for_modifier operator: ["*=" "<="] @font-lock-operator-face)))
+  "Queries for previous parsers, which gained features at different times.")
 
-    :language 'jai
-    :feature 'number
-    '([(float)
-       (integer)] @font-lock-number-face)
+(defvar jai-ts-mode--cached-rules nil)
 
-    :language 'jai
-    :feature 'constant
-    '(([(boolean) (null)] @font-lock-constant-face))))
+(defun jai-ts-mode--rules ()
+  "Select and cache the queries for the installed parser."
+  (or jai-ts-mode--cached-rules
+      (let* ((structural (condition-case nil
+                             (treesit-query-compile 'jai '((operator_name)) t)
+                           (treesit-query-error nil)))
+             (editor (and (not structural)
+                          (condition-case nil
+                              (treesit-query-compile 'jai '((field_initializer)) t)
+                            (treesit-query-error nil))))
+             (queries (cond (structural jai-ts-mode--structural-queries)
+                            (editor jai-ts-mode--editor-queries)
+                            (t jai-ts-mode--legacy-queries)))
+             (strict (or structural editor))
+             (rules nil))
+        (dolist (spec queries)
+          (condition-case err
+              (setq rules
+                    (append rules
+                            (treesit-font-lock-rules
+                             :language 'jai :feature (car spec)
+                             (treesit-query-compile 'jai (cdr spec) t))))
+            (treesit-query-error
+             ;; Some intermediate legacy parsers lack individual modifiers.
+             (when strict (signal (car err) (cdr err))))))
+        (setq jai-ts-mode--cached-rules (append rules jai-ts-mode--font-lock-rules)))))
 
 (defconst jai-ts-mode--defun-function-type-list
   '("procedure_declaration"
@@ -313,8 +360,8 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
     (setq-local electric-indent-chars
                 (append "{}()" electric-indent-chars))
 
-      ;; Font-lock
-    (setq-local treesit-font-lock-settings jai-ts-mode--font-lock-rules)
+    ;; Font-lock
+    (setq-local treesit-font-lock-settings (jai-ts-mode--rules))
     (setq-local treesit-font-lock-feature-list
                 '((comment string)
                   (type keyword number constant pointer-operator)

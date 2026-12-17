@@ -1,9 +1,21 @@
-;;; jai-ts-mode-test.el --- Regression checks -*- lexical-binding: t; -*-
+;;; jai-ts-mode-test.el --- Jai parser and editor integration tests -*- lexical-binding: t; -*-
 
 (require 'ert)
 (require 'compile)
 (require 'seq)
 (require 'jai-ts-mode)
+
+(defun jai-ts-mode-tests--check-faces (pairs)
+  "Check that the buffer parses and each token in PAIRS has its expected face."
+  (unless (treesit-language-available-p 'jai)
+    (ert-skip "jai parser not available"))
+  (jai-ts-mode)
+  (font-lock-ensure)
+  (should-not (treesit-node-check (treesit-buffer-root-node) 'has-error))
+  (goto-char (point-min))
+  (dolist (pair pairs)
+    (search-forward (car pair))
+    (should (eq (get-text-property (1- (point)) 'face) (cdr pair)))))
 
 (ert-deftest jai-ts-mode-navigation-at-end-of-buffer ()
   (skip-unless (treesit-language-available-p 'jai))
@@ -37,6 +49,163 @@
     (search-forward "{")
     (should (eq (get-text-property (1- (point)) 'face)
                 'font-lock-punctuation-face))))
+
+(ert-deftest jai-ts-mode-literal-and-macro-faces ()
+  (with-temp-buffer
+    (insert "f :: (cs := #scope_caller) #expand {
+    data = { items = [register(x), register(y)] };
+    push_context,defer_pop(cs) remap_context();
+    defer,scope(cs) cleanup();
+    if done return,invoker;
+    return,macro_constant cs;
+}")
+    (jai-ts-mode-tests--check-faces
+     '(("#scope_caller" . font-lock-preprocessor-face)
+       ("[" . font-lock-punctuation-face)
+       ("register" . font-lock-function-call-face)
+       ("register" . font-lock-function-call-face)
+       ("defer_pop" . font-lock-keyword-face)
+       ("remap_context" . font-lock-function-call-face)
+       ("scope" . font-lock-keyword-face)
+       ("cleanup" . font-lock-function-call-face)
+       ("invoker" . font-lock-keyword-face)
+       ("macro_constant" . font-lock-keyword-face)))))
+
+(ert-deftest jai-ts-mode-declaration-faces ()
+  (with-temp-buffer
+    (insert "V :: struct { x: float; #overlay (x) using xy: Vector2; }
+f :: (x: $T/.[string, u8],) { push_context { y := cast(u8, x); } }
+s :: #string,\\% END
+hello
+END
+;")
+    (jai-ts-mode-tests--check-faces
+     '(("#overlay" . font-lock-preprocessor-face)
+       ("using" . font-lock-keyword-face)
+       ("push_context" . font-lock-keyword-face)
+       ("cast" . font-lock-keyword-face)
+       ("hello" . font-lock-string-face)))))
+
+(ert-deftest jai-ts-mode-loop-and-callback-faces ()
+  (with-temp-buffer
+    (insert "#scope_module
+f :: () {
+    x := ifx ok { 1; } else { 2; }
+    for *=pointer, <=reverse a visit(it);
+    sort(a, (value: u64) -> u64 { return value; });
+}")
+    (jai-ts-mode-tests--check-faces
+     '(("#scope_module" . font-lock-preprocessor-face)
+       ("ifx" . font-lock-keyword-face)
+       ("*=" . font-lock-operator-face)
+       ("<=" . font-lock-operator-face)
+       ("visit" . font-lock-function-call-face)
+       ("sort" . font-lock-function-call-face)
+       ("return" . font-lock-keyword-face)))))
+
+(ert-deftest jai-ts-mode-using-faces ()
+  (with-temp-buffer
+    (insert "S :: struct { using,only(w) q: Quaternion; }
+f :: (using,except(x,y) q: Quaternion) {
+    if String.contains(old, \"revenue\") { skip(); }
+    using,map(rename) procs;
+}")
+    (jai-ts-mode-tests--check-faces
+     '(("using" . font-lock-keyword-face)
+       ("only" . font-lock-keyword-face)
+       ("using" . font-lock-keyword-face)
+       ("except" . font-lock-keyword-face)
+       ("contains" . font-lock-function-call-face)
+       ("map" . font-lock-keyword-face)))))
+
+(ert-deftest jai-ts-mode-structural-editing ()
+  (with-temp-buffer
+    (insert "work :: (x: int) -> bool {
+config = {
+field = register(x),
+};
+#if false { disabled(); } else { active(); }
+return true;
+}
+")
+    (jai-ts-mode-tests--check-faces
+     '(("work" . font-lock-function-name-face)
+       ("register" . font-lock-function-call-face)
+       ("disabled" . font-lock-comment-face)
+       ("active" . font-lock-function-call-face)))
+    (let ((proc (treesit-node-child (treesit-buffer-root-node) 0)))
+      (should (equal (jai-ts-mode--proc-signature proc) "work :: (x: int) -> bool")))
+    (let ((jai-ts-mode-indent-offset 4))
+      (indent-region (point-min) (point-max)))
+    (goto-char (point-min))
+    (should (search-forward "\n    config = {\n        field = register(x),\n    };" nil t))
+    (search-backward "register")
+    (let* ((name (treesit-node-at (point)))
+           (call (treesit-node-parent name)))
+      (should (equal (treesit-node-type call) "call_expression"))
+      (should (treesit-node-eq name (treesit-node-child-by-field-name call "function")))
+      (should (equal (treesit-node-type (treesit-node-parent call)) "field_initializer")))
+    (jai-ts-mode--prev-defun)
+    (should (= (point) (point-min)))))
+
+(ert-deftest jai-ts-mode-incremental-here-string ()
+  (with-temp-buffer
+    (insert "data :: #string END\nnot END yet\nEND\nnext :: () { visit(); }")
+    (jai-ts-mode-tests--check-faces
+     '(("not END" . font-lock-string-face)
+       ("next" . font-lock-function-name-face)
+       ("visit" . font-lock-function-call-face)))
+    (goto-char (point-min))
+    (search-forward "not END yet")
+    (insert "\nENDING\n/* unmatched inside string")
+    (font-lock-ensure)
+    (should-not (treesit-node-check (treesit-buffer-root-node) 'has-error))
+    (should (eq (get-text-property (1- (point)) 'face) 'font-lock-string-face))
+    (search-forward "visit")
+    (should (eq (get-text-property (1- (point)) 'face) 'font-lock-function-call-face))))
+
+(ert-deftest jai-ts-mode-structural-ast-and-operators ()
+  (with-temp-buffer
+    (insert "PFN :: #type () -> void;
+operator ! :: inline (a: Foo.Bar) -> bool {
+    x := a + b * 2;
+    y: int = ---;
+    for i: 0..10 {
+        visit(i);
+    }
+    return x == 0;
+}
+")
+    (jai-ts-mode-tests--check-faces
+     '(("#type" . font-lock-preprocessor-face)
+       ("operator !" . font-lock-function-name-face)
+       ("Bar" . font-lock-type-face)
+       ("---" . font-lock-constant-face)
+       ("visit" . font-lock-function-call-face)))
+    (goto-char (point-min))
+    (search-forward "b * 2")
+    (let* ((two (treesit-node-at (1- (point))))
+           (mul (treesit-node-parent two))
+           (add (treesit-node-parent mul)))
+      (should (equal (treesit-node-type mul) "binary_expression"))
+      (should (equal (treesit-node-type add) "binary_expression"))
+      (should (equal (treesit-node-text mul t) "b * 2"))
+      (should (equal (treesit-node-text add t) "a + b * 2")))
+    (search-forward "0..10")
+    (let ((range (treesit-node-parent (treesit-node-at (1- (point))))))
+      (should (equal (treesit-node-type range) "range_expression")))))
+
+(ert-deftest jai-ts-mode-local-syntax-error ()
+  (skip-unless (treesit-language-available-p 'jai))
+  (with-temp-buffer
+    (insert "bad := + ;\nok :: 1;\n")
+    (jai-ts-mode)
+    (font-lock-ensure)
+    (let ((root (treesit-buffer-root-node)))
+      (should (treesit-node-check root 'has-error))
+      (let ((last (treesit-node-child root (1- (treesit-node-child-count root)))))
+        (should (equal (treesit-node-type last) "const_declaration"))
+        (should-not (treesit-node-check last 'has-error))))))
 
 (provide 'jai-ts-mode-test)
 ;;; jai-ts-mode-test.el ends here

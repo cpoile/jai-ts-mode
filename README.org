@@ -13,19 +13,55 @@ Please let me know if you see anything wrong (with a bit of a repro code) and I'
 * jai-ts-mode
 A Major mode for Emacs >= 29.1 powered by tree-sitter for editing Jai files.
 
-** Requirements
-Emacs >= 29.1 compiled with tree-sitter.
+** Grammar support
+The matching structural =tree-sitter-jai= grammar parses modern Jai (beta 0.3.x)
+with full operator precedence, declarations, control flow, directives, and local
+syntax-error recovery. For example, in this anonymous struct, =separate= names a
+field and =register= gets the same function-call face as a standalone call.
 
-The tree-sitter grammar can be found at https://github.com/constantitus/tree-sitter-jai
-
-To install it you can add this line to your `treesit-language-source-alist`:
-#+begin_src elisp
-  (defvar treesit-language-source-alist
-    '(...
-      (jai "https://github.com/constantitus/tree-sitter-jai")
-      ...))
+#+begin_src jai
+  system_storage = {
+      separate = register(separate_enemies),
+  };
 #+end_src
-Afterwards run M-x treesit-install-language-grammar RET jai RET.
+
+=jai-ts-mode= automatically adapts its queries for the structural grammar, the
+earlier editor rewrite (=b5bd675=), and legacy parsers.
+
+** Requirements
+Use Emacs 29.1 or later with tree-sitter support. The checked-in parser
+requires a runtime supporting ABI 15. Check the maximum supported ABI with
+=M-: (treesit-library-abi-version)=.
+
+Build from the matching =tree-sitter-jai= checkout. On macOS, run the
+following from the grammar directory, adjusting the destination if your
+=user-emacs-directory= differs.
+
+#+begin_src sh
+  dest="$HOME/.emacs.d/tree-sitter"
+  mkdir -p "$dest"
+  cc -O2 -dynamiclib -Isrc src/parser.c src/scanner.c -o "$dest/jai-new.dylib" &&
+    mv "$dest/jai-new.dylib" "$dest/libtree-sitter-jai.dylib"
+#+end_src
+
+On Linux, use =-shared -fPIC= in place of =-dynamiclib= and change both
+filename extensions to =.so=. Restart Emacs after replacing a loaded library.
+Check that =M-: (treesit-ready-p 'jai)= returns =t=.
+
+** Testing grammar updates
+Run the integration tests from the mode directory with the matching
+parser installed. They check highlighting, indentation, procedure
+signatures, navigation, operator precedence, local error recovery, and
+incremental edits inside here strings.
+
+#+begin_src sh
+  emacs -Q --batch -L . -l tests/jai-ts-mode-test.el -f ert-run-tests-batch-and-exit
+#+end_src
+
+Use =M-x treesit-explore-mode= to investigate a missing highlight. In the
+example above, =register= should occupy the =function= field of a
+=call_expression= inside a =field_initializer=. If the tree looks right,
+check the face at point with ~C-u C-x =~.
 
 
 ** Installation
