@@ -17,6 +17,7 @@
   (with-temp-buffer
     (insert "f :: (cs := #scope_caller) #expand {
     data = { items = [register(x), register(y)] };
+    push_context,defer_pop(cs) remap_context();
     defer,scope(cs) cleanup();
     if done return,invoker;
     return,macro_constant cs;
@@ -26,6 +27,8 @@
        ("[" . font-lock-punctuation-face)
        ("register" . font-lock-function-call-face)
        ("register" . font-lock-function-call-face)
+       ("defer_pop" . font-lock-keyword-face)
+       ("remap_context" . font-lock-function-call-face)
        ("scope" . font-lock-keyword-face)
        ("cleanup" . font-lock-function-call-face)
        ("invoker" . font-lock-keyword-face)

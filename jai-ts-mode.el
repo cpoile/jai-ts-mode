@@ -308,6 +308,7 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
                 (punctuation
                  (scope_modifier ["(" ")"] @font-lock-punctuation-face)
                  (scope_bind_statement ["(" ")" ","] @font-lock-punctuation-face))
+                (keyword (push_context_statement "defer_pop" @font-lock-keyword-face))
                 (keyword (overlay_directive "using" @font-lock-keyword-face))
                 (operator (binary_expression "~" @font-lock-operator-face))
                 (keyword (ifx_declaration ["ifx" "else"] @font-lock-keyword-face))
