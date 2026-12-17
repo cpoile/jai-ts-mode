@@ -367,9 +367,32 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
                   (type keyword number constant pointer-operator)
                   (preprocessor function punctuation))) ;; add operator here if you want those highlighted
 
-    ;; Navigation
-    (setq-local treesit-defun-type-regexp
-                (regexp-opt jai-ts-mode--defun-function-type-list))
+    ;; Navigation (keep the same declaration boundaries across Emacs versions)
+    (let ((definitions
+           (concat "\\`" (regexp-opt jai-ts-mode--defun-function-type-list) "\\'")))
+      (setq-local treesit-defun-type-regexp definitions)
+      (when (boundp 'treesit-thing-settings)
+        (setq-local treesit-thing-settings
+                    `((jai
+                       (defun ,definitions)
+                       (sexp (and named
+                                  (not ,(rx bos (or "comment" "block_comment"
+                                                    "block" "asm_body")
+                                            eos))))
+                       (list ,(rx bos (or "named_parameters"
+                                          "assignment_parameters"
+                                          "parenthesized_expression"
+                                          "parenthesized_type"
+                                          "struct_literal"
+                                          "anonymous_struct_literal"
+                                          "array_literal"
+                                          "index_expression")
+                                  eos))
+                       (sentence ,(rx (or "_statement" "_declaration"
+                                          "_directive" "_clause"
+                                          "mixed_assignment" "switch_case"
+                                          "tagged_union_binding")
+                                      eos)))))))
 
     (treesit-major-mode-setup)))
 

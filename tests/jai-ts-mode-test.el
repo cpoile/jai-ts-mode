@@ -195,6 +195,37 @@ operator ! :: inline (a: Foo.Bar) -> bool {
     (let ((range (treesit-node-parent (treesit-node-at (1- (point))))))
       (should (equal (treesit-node-type range) "range_expression")))))
 
+(ert-deftest jai-ts-mode-structural-navigation ()
+  (skip-unless (treesit-language-available-p 'jai))
+  (with-temp-buffer
+    (insert "Data :: struct { value: int; }
+f :: (n: int, m: int) -> int {
+    x := n + 1;
+    return x;
+}
+")
+    (jai-ts-mode)
+    (goto-char (point-min))
+    (search-forward "return x;")
+    (beginning-of-defun)
+    (should (looking-at "f ::"))
+    (beginning-of-defun)
+    (should (looking-at "Data ::"))
+    (when (boundp 'treesit-thing-settings)
+      (goto-char (point-min))
+      (search-forward "x := n + 1;")
+      (beginning-of-line)
+      (skip-chars-forward " ")
+      (treesit-end-of-thing 'sentence)
+      (should (eq (char-before) ?\;))
+      (treesit-beginning-of-thing 'sentence)
+      (should (looking-at "x := n \\+ 1;"))
+      (goto-char (point-min))
+      (search-forward "(")
+      (backward-char)
+      (treesit-end-of-thing 'list)
+      (should (eq (char-before) ?\))))))
+
 (ert-deftest jai-ts-mode-local-syntax-error ()
   (skip-unless (treesit-language-available-p 'jai))
   (with-temp-buffer
