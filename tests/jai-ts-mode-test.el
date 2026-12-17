@@ -230,6 +230,16 @@ f :: (n: int, m: int) -> int {
       (treesit-end-of-thing 'list)
       (should (eq (char-before) ?\))))))
 
+(ert-deftest jai-ts-mode-if-case-indentation ()
+  (skip-unless (treesit-language-available-p 'jai))
+  (with-temp-buffer
+    (insert "f :: () {\nif soda.flavor == {\ncase .BANANA;\nprint(\"hi\\n\");\n#through;\ncase .APPLE;\nprint(\"bye\\n\");\n}\n#if OS == {\ncase .MACOS;\ninit_macos();\n}\n}\n")
+    (jai-ts-mode)
+    (let ((jai-ts-mode-indent-offset 4))
+      (indent-region (point-min) (point-max)))
+    (should (equal (buffer-string)
+                   "f :: () {\n    if soda.flavor == {\n        case .BANANA;\n            print(\"hi\\n\");\n            #through;\n        case .APPLE;\n            print(\"bye\\n\");\n    }\n    #if OS == {\n        case .MACOS;\n            init_macos();\n    }\n}\n"))))
+
 (ert-deftest jai-ts-mode-matching-brace-and-align-struct ()
   (skip-unless (treesit-language-available-p 'jai))
   (with-temp-buffer

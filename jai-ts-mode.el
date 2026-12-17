@@ -172,8 +172,8 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
      ((parent-is "array_literal") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "struct_literal") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "anonymous_struct_literal") parent-bol jai-ts-mode-indent-offset)
-     ((parent-is "if_case_statement") parent-bol 0)  ;; Jai's style is no indent on cases?
-     ((parent-is "static_if_case_statement") parent-bol 0)
+     ((parent-is "if_case_statement") parent-bol jai-ts-mode-indent-offset)
+     ((parent-is "static_if_case_statement") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "switch_case") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "if_statement") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "static_if_statement") parent-bol jai-ts-mode-indent-offset)
