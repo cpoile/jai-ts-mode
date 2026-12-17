@@ -45,6 +45,7 @@
 
 ;;; Code:
 
+(require 'compile)
 (require 'treesit)
 
 (defgroup jai-ts nil
@@ -309,6 +310,17 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
      :feature 'operator
      '((binary_expression "~" @font-lock-operator-face)))))
 
+(defun jai-ts-mode--block-font-lock-rules ()
+  "Highlight block declarations and conditional loop modifiers when available."
+  (when (ignore-errors (treesit-query-compile 'jai '((ifx_declaration)) t))
+    (treesit-font-lock-rules
+     :language 'jai
+     :feature 'keyword
+     '((ifx_declaration ["ifx" "else"] @font-lock-keyword-face))
+     :language 'jai
+     :feature 'pointer-operator
+     '((for_modifier operator: ["*=" "<="] @font-lock-operator-face)))))
+
 (defconst jai-ts-mode--defun-function-type-list
   '("procedure_declaration"
     "struct_declaration"
@@ -353,7 +365,8 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
 
       ;; Font-lock
     (setq-local treesit-font-lock-settings
-                (append (jai-ts-mode--overlay-font-lock-rules)
+                (append (jai-ts-mode--block-font-lock-rules)
+                        (jai-ts-mode--overlay-font-lock-rules)
                         (jai-ts-mode--scope-font-lock-rules)
                         jai-ts-mode--font-lock-rules))
     (setq-local treesit-font-lock-feature-list
