@@ -37,7 +37,39 @@
   (skip-unless (treesit-language-available-p 'jai))
   (with-temp-buffer
     (jai-ts-mode)
-    (should-not (jai-ts-mode--find-enclosing-defun))))
+    (jai-ts-mode--prev-defun)
+    (jai-ts-mode--next-defun)
+    (should (= (point) (point-min)))))
+
+(ert-deftest jai-ts-mode-navigation-adjacent-definitions ()
+  (skip-unless (treesit-language-available-p 'jai))
+  (with-temp-buffer
+    (insert "f :: () {}\ng :: () {}\nh :: () {}\n")
+    (jai-ts-mode)
+    (goto-char (point-min))
+    (jai-ts-mode--next-defun)
+    (should (looking-at "g ::"))
+    (jai-ts-mode--next-defun)
+    (should (looking-at "h ::"))
+    (jai-ts-mode--prev-defun 2)
+    (should (looking-at "f ::"))))
+
+(ert-deftest jai-ts-mode-delimiter-movement ()
+  (skip-unless (and (boundp 'treesit-thing-settings)
+                    (treesit-language-available-p 'jai)))
+  (with-temp-buffer
+    (insert "f :: () { x := foo(a, bar(b)); y := arr[i+1]; z := Point.{ x = 1 }; }")
+    (jai-ts-mode)
+    (goto-char (point-min))
+    (while (re-search-forward "[[({]" nil t)
+      (let* ((start (1- (point)))
+             (end (scan-sexps start 1)))
+        (save-excursion
+          (goto-char start)
+          (forward-sexp)
+          (should (= (point) end))
+          (backward-sexp)
+          (should (= (point) start)))))))
 
 (ert-deftest jai-ts-mode-punctuation-query-compiles ()
   (skip-unless (treesit-language-available-p 'jai))

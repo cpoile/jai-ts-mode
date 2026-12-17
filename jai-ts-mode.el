@@ -403,14 +403,13 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
                                   (not ,(rx bos (or "comment" "block_comment"
                                                     "block" "asm_body")
                                             eos))))
-                       (list ,(rx bos (or "named_parameters"
+                       ;; List nodes must start and end at their delimiters.
+                       (list ,(rx bos (or "block"
+                                          "named_parameters"
                                           "assignment_parameters"
                                           "parenthesized_expression"
                                           "parenthesized_type"
-                                          "struct_literal"
-                                          "anonymous_struct_literal"
-                                          "array_literal"
-                                          "index_expression")
+                                          "anonymous_struct_literal")
                                   eos))
                        (sentence ,(rx (or "_statement" "_declaration"
                                           "_directive" "_clause"
@@ -486,35 +485,10 @@ align with the := at the end, not at the beginning."
           (eval cmd)
           (deactivate-mark))))))
 
-(defun jai-ts-mode--find-enclosing-defun ()
-  "Find the enclosing defun node at point.
-Uses named nodes to avoid issues with anonymous punctuation nodes."
-  (let* ((root (treesit-buffer-root-node))
-         (node (treesit-node-descendant-for-range
-                root (point) (min (1+ (point)) (point-max)))))
-    (while (and node
-                (not (string-match-p treesit-defun-type-regexp
-                                     (treesit-node-type node))))
-      (setq node (treesit-node-parent node)))
-    node))
-
 (defun jai-ts-mode--prev-defun (&optional arg)
-  "Go to the beginning of the current or previous defun.
-ARG specifies how many defuns to move (negative for forward)."
+  "Move back ARG definitions, or forward if ARG is negative."
   (interactive "p")
-  (let ((arg (or arg 1))
-        (defun-node (jai-ts-mode--find-enclosing-defun)))
-    (if (and defun-node (> arg 0) (> (point) (treesit-node-start defun-node)))
-        ;; We're inside a defun, go to its start first
-        (progn
-          (goto-char (treesit-node-start defun-node))
-          (setq arg (1- arg))))
-    ;; Now use treesit-beginning-of-defun for remaining jumps
-    (when (> arg 0)
-      (treesit-beginning-of-defun arg))
-    (when (< arg 0)
-      (treesit-end-of-defun (- arg))
-      (treesit-beginning-of-defun -1)))
+  (beginning-of-defun (or arg 1))
   (back-to-indentation))
 
 (defun jai-ts-mode--next-defun ()
