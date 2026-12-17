@@ -1,205 +1,74 @@
-* Tree-sitter driven indentation, syntax highlighting, and navigation
+* jai-ts-mode
+A tree-sitter major mode for Emacs >= 29.1 providing syntax highlighting,
+indentation, Imenu, and structural navigation for Jai.
+
 #+ATTR_HTML: :clear right
 [[images/example-highlighting.png]]
 
-It will treat `#if false {` blocks as comment-face for clarity:
+=#if false { ... }= (and the inactive =else= branch of =#if true=) are
+displayed in =font-lock-comment-face= and re-fontify automatically when toggled:
 
 #+ATTR_HTML: :clear right
 [[images/static-if-false-example.png]]
 
+** Grammar requirement
+This mode is built for [[https://github.com/cpoile/tree-sitter-jai][cpoile/tree-sitter-jai]] (branch =structural-rewrite=).
+It will *not* work properly with the original =constantitus/tree-sitter-jai=
+grammar or other forks, which use a different tree structure and lack modern
+Jai (beta 0.3.x) syntax.
 
-Please let me know if you see anything wrong (with a bit of a repro code) and I'll do my best to fix it.
+Requires Emacs >= 29.1 with tree-sitter ABI 15 support (check with
+=M-: (treesit-library-abi-version)=).
 
-* jai-ts-mode
-A Major mode for Emacs >= 29.1 powered by tree-sitter for editing Jai files.
-
-** Grammar support
-The matching structural =tree-sitter-jai= grammar parses modern Jai (beta 0.3.x)
-with full operator precedence, declarations, control flow, directives, and local
-syntax-error recovery. For example, in this anonymous struct, =separate= names a
-field and =register= gets the same function-call face as a standalone call.
-
-#+begin_src jai
-  system_storage = {
-      separate = register(separate_enemies),
-  };
+*** Installing the grammar
+With =treesit-install-language-grammar=:
+#+begin_src elisp
+(add-to-list 'treesit-language-source-alist
+             '(jai "https://github.com/cpoile/tree-sitter-jai" "structural-rewrite"))
 #+end_src
+Then run =M-x treesit-install-language-grammar RET jai RET=.
 
-=jai-ts-mode= automatically adapts its queries for the structural grammar, the
-earlier editor rewrite (=b5bd675=), and legacy parsers.
-
-** Requirements
-Use Emacs 29.1 or later with tree-sitter support. The checked-in parser
-requires a runtime supporting ABI 15. Check the maximum supported ABI with
-=M-: (treesit-library-abi-version)=.
-
-Build from the matching =tree-sitter-jai= checkout. On macOS, run the
-following from the grammar directory, adjusting the destination if your
-=user-emacs-directory= differs.
-
+Or build directly from a local checkout on macOS (for Linux, use
+=-shared -fPIC= and =.so=):
 #+begin_src sh
-  dest="$HOME/.emacs.d/tree-sitter"
-  mkdir -p "$dest"
-  cc -O2 -dynamiclib -Isrc src/parser.c src/scanner.c -o "$dest/jai-new.dylib" &&
-    mv "$dest/jai-new.dylib" "$dest/libtree-sitter-jai.dylib"
+dest="$HOME/.emacs.d/tree-sitter"
+mkdir -p "$dest"
+cc -O2 -dynamiclib -Isrc src/parser.c src/scanner.c -o "$dest/jai-new.dylib" &&
+  mv "$dest/jai-new.dylib" "$dest/libtree-sitter-jai.dylib"
 #+end_src
-
-On Linux, use =-shared -fPIC= in place of =-dynamiclib= and change both
-filename extensions to =.so=. Restart Emacs after replacing a loaded library.
-Check that =M-: (treesit-ready-p 'jai)= returns =t=.
-
-** Testing grammar updates
-Run the integration tests from the mode directory with the matching
-parser installed. They check highlighting, indentation, procedure
-signatures, navigation, operator precedence, local error recovery, and
-incremental edits inside here strings.
-
-#+begin_src sh
-  emacs -Q --batch -L . -l tests/jai-ts-mode-test.el -f ert-run-tests-batch-and-exit
-#+end_src
-
-Use =M-x treesit-explore-mode= to investigate a missing highlight. In the
-example above, =register= should occupy the =function= field of a
-=call_expression= inside a =field_initializer=. If the tree looks right,
-check the face at point with ~C-u C-x =~.
-
+Restart Emacs after replacing an already-loaded library and verify
+=M-: (treesit-ready-p 'jai)= returns =t=.
 
 ** Installation
-*** Manual Installation:
-Clone this repo
-#+begin_src sh
-  git clone https://github.com/cpoile/jai-ts-mode.git
-#+end_src
-and add this to your init.el file:
+With =use-package=:
 #+begin_src elisp
-  (load-file "/path/to/jai-ts-mode.el")
-#+end_src
-*** use-package
-You can also use use-package to install this package, simply add this to your init.el file (you can skip the usage step below with this):
-#+begin_src elisp
-  (use-package jai-ts-mode
-    :ensure (:host github :repo "cpoile/jai-ts-mode")
-    :mode "\\.jai\\'")
+(use-package jai-ts-mode
+  :ensure (:host github :repo "cpoile/jai-ts-mode")
+  :mode "\\.jai\\'")
 #+end_src
 
-** Usage
-Add this to your configuration:
+Or manually:
 #+begin_src elisp
-  (add-to-list 'auto-mode-alist '("\\.jai\\'" . jai-ts-mode))
+(load-file "/path/to/jai-ts-mode.el")
 #+end_src
 
-** Tips and tricks
-
-Here are some conveniences that you might find useful.
-
-*** Navigation using treesitter, and aligning structs
+** Features & optional bindings
+- Defun, sexp, list, and sentence structural navigation via
+  =treesit-thing-settings= on Emacs 30+, plus =jai-ts-mode--prev-defun= /
+  =jai-ts-mode--next-defun=.
+- Imenu for procedures (with full signatures), structs, enums, and constants.
+- Struct/declaration colon alignment via =jai-ts-mode--align-struct=.
 
 #+begin_src elisp
-;; For Doom Emacs:
-(map! :map jai-ts-mode-map
-      "C-M-a" #'jai-ts-mode--prev-defun
-      "C-M-e" #'jai-ts-mode--next-defun
-      "C-M-l" #'align-regexp
-      "C-M-S-l" #'jai-ts-mode--align-struct)
-
-;; Or regular Emacs:
-(define-key jai-ts-mode-map (kbd "C-M-a") 'jai-ts-mode--prev-defun)
-(define-key jai-ts-mode-map (kbd "C-M-e") 'jai-ts-mode--next-defun)
-(define-key jai-ts-mode-map (kbd "C-M-l") 'align-regexp)
-(define-key jai-ts-mode-map (kbd "C-M-S-l") 'jai-ts-mode--align-struct)
+;; Regular Emacs
+(define-key jai-ts-mode-map (kbd "C-M-a") #'jai-ts-mode--prev-defun)
+(define-key jai-ts-mode-map (kbd "C-M-e") #'jai-ts-mode--next-defun)
+(define-key jai-ts-mode-map (kbd "C-M-l") #'align-regexp)
+(define-key jai-ts-mode-map (kbd "C-M-S-l") #'jai-ts-mode--align-struct)
 #+end_src
 
-*** Dumb-jump for Go to definition/reference
-Dumb-jump seems to do almost everything I need an LSP for.
-
-Setup steps:
-
-1. Install https://github.com/jacktasia/dumb-jump
-
-1. Add to your init.el:
-   #+begin_src elisp
-   (with-eval-after-load dumb-jump
-     (setq dumb-jump-prefer-searcher 'rg
-           dumb-jump-force-searcher 'rg
-           dumb-jump-rg-search-args "--pcre2 --type-add \"jai:*.jai\"")
-     (add-hook 'xref-backend-functions #'dumb-jump-xref-activate))
-   #+end_src
-
-1. put a `.dumbjump` file in your project root containing the paths to directories you want to include, e.g.:
-   #+begin_src txt
-   +~/Jai/modules
-   #+end_src
-
-1. The following are convenience functions; use if you'd like. When I press `M-.` I want it to jump to the definition of the symbol (not references), but if I am already at the definition I want it to show references.
-
-   Sometimes it shows references before the definition, so I'm still working on it. Maybe it's because `+lookup/references` and `+lookup/definition` sometimes don't work? /shrug
-
-   #+begin_src elisp
-   (defun treesit-enabled-p ()
-     "Checks if the current buffer has a treesit parser."
-     (and (fboundp 'treesit-available-p)
-          (treesit-available-p)
-          (treesit-language-at (point))))
-   
-   ;; Add language node types that are considered declarations:
-   (setq declaration-node-types '("procedure_declaration" "variable_declaration" "struct_declaration" "function_declaration"))
-   
-   (defun string-contains-any-substring-p (haystack targets)
-     "Check if HAYSTACK string contains any string from the TARGETS list.
-   
-   HAYSTACK is the string to search within.
-   TARGETS is a list of strings to search for.
-   
-   Search is case-sensitive by default (respects `case-fold-search`).
-   Target strings are treated literally (regex metacharacters are quoted).
-   
-   Returns t if any string in TARGETS is found as a substring within HAYSTACK,
-   nil otherwise."
-     (seq-some
-      (lambda (target-string) (string-match-p (regexp-quote target-string) haystack))
-      targets))
-   
-   (defun cp/check-inspect-name-against-declarations ()
-     "Calls treesit-inspect-node-at-point and then checks if the
-   internal variable treesit--inspect-name exactly matches any type
-   in a predefined list."
-     (interactive)
-     (when (treesit-enabled-p)
-       (call-interactively #'treesit-inspect-node-at-point)
-       (if (boundp 'treesit--inspect-name)
-           (string-contains-any-substring-p treesit--inspect-name declaration-node-types))))
-   
-   (defun cp/go-to-def-or-ref ()
-     (interactive)
-     (let ((cur (line-number-at-pos))
-           (cur-pt (point)))
-       (if (cp/check-inspect-name-against-declarations)
-           (call-interactively '+lookup/references)
-         (call-interactively '+lookup/definition))))
-   #+end_src
-
-1. Then I add that to my prog-mode-map:
-
-   #+begin_src elisp
-   ;; For Doom Emacs:
-   (map! :map prog-mode-map
-         "M-."        #'cp/go-to-def-or-ref)
-   
-   ;; Or regular Emacs:
-   (define-key prog-mode-map (kbd "M-.") 'cp/go-to-def-or-ref)
-   
-   #+end_src
-
-
-*** Topsy for sticky function headers
-https://github.com/alphapapa/topsy.el
-
-#+ATTR_HTML: :clear right
-[[images/topsy-ex.png]]
-
+For sticky function headers with [[https://github.com/alphapapa/topsy.el][topsy.el]]:
 #+begin_src elisp
-(add-hook 'prog-mode-hook #'topsy-mode)
-
 (defun topsy--jai-beginning-of-defun ()
   "Return the line moved to by `jai-ts-mode--prev-defun'."
   (when (> (window-start) 1)
@@ -211,52 +80,9 @@ https://github.com/alphapapa/topsy.el
 
 (add-to-list 'topsy-mode-functions '(jai-ts-mode . topsy--jai-beginning-of-defun))
 #+end_src
-*** Multiple cursors to rename symbol within function
-I often want to rename a variable, but only within the current function. This is tedious, but with multiple cursors you can do it with some special logic. To set this up:
 
-1. Install https://github.com/magnars/multiple-cursors.el
-
-1. Put this in your `init.el`:
-
-   #+begin_src elisp
-   (defun jai-narrow-to-defun ()
-     "Narrow to the function/method definition at point using treesit."
-     (let ((node (treesit-node-at (point))))
-       (when-let ((defun-node (treesit-parent-until
-                              node
-                              (lambda (n)
-                                (member (treesit-node-type n)
-                                       jai-ts-mode--defun-function-type-list)))))
-         (narrow-to-region (treesit-node-start defun-node)
-                          (treesit-node-end defun-node)))))
-   
-   (defun cp/mark-all-symbols-like-this-in-defun ()
-     (interactive)
-     (mc--select-thing-at-point-or-bark 'symbol)
-     (if (eq major-mode 'jai-ts-mode)
-         (save-restriction
-         (widen)
-         (jai-ts-mode--narrow-to-defun)
-         (mc/mark-all-symbols-like-this))
-       (save-restriction
-         (widen)
-         (narrow-to-defun)
-         (mc/mark-all-symbols-like-this))))
-   
-   (global-set-key (kbd "C-c C-.") 'cp/mark-all-symbols-like-this-in-defun)
-   
-   #+end_src
-
-
-** TODO Roadmap? [3/5]
-- [-] Syntax Highlighting [2/3]
-  - [X] Get something working
-  - [X] Make things good enough
-  - [ ] unknown unknowns
-- [-] Indentation [2/3]
-  - [X] Get something working
-  - [X] Make sure it's good enough
-  - [ ] unknown unknowns
-- [X] Imenu
-- [X] Forward/Backward defun
-- [X] Align struct fields with a keybinding
+** Testing
+Run the ERT suite with the compiled parser installed:
+#+begin_src sh
+emacs -Q --batch -L . -l tests/jai-ts-mode-test.el -f ert-run-tests-batch-and-exit
+#+end_src

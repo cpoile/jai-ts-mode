@@ -34,9 +34,8 @@
 ;;; Commentary:
 
 ;; Powered by Emacs >= 29 and tree-sitter this major mode provides
-;; syntax highlighting, indentation and imenu support for Jai.
-;; jai-ts-mode is built against the tree-sitter grammar locatated at
-;; https://github.com/constantitus/tree-sitter-jai
+;; syntax highlighting, indentation, imenu, and structural navigation for Jai.
+;; jai-ts-mode is built against https://github.com/cpoile/tree-sitter-jai
 
 ;; Much of the structure of this code is based on valignatev's jai-mode (thank you!)
 ;; https://github.com/valignatev/jai-mode/blob/master/jai-mode.el
