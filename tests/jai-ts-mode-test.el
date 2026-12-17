@@ -2,8 +2,12 @@
 
 (require 'ert)
 (require 'compile)
+(require 'jit-lock)
 (require 'seq)
 (require 'jai-ts-mode)
+
+(defvar jit-lock-start)
+(defvar jit-lock-end)
 
 (defun jai-ts-mode-tests--check-faces (pairs)
   "Check that the buffer parses and each token in PAIRS has its expected face."
@@ -225,6 +229,43 @@ f :: (n: int, m: int) -> int {
       (backward-char)
       (treesit-end-of-thing 'list)
       (should (eq (char-before) ?\))))))
+
+(ert-deftest jai-ts-mode-empty-switch-case-and-error-indent ()
+  (skip-unless (treesit-language-available-p 'jai))
+  (with-temp-buffer
+    (insert "f :: () {\n    if x == {\n    case 1;\n\n    }\n}\n")
+    (jai-ts-mode)
+    (let ((jai-ts-mode-indent-offset 4))
+      (goto-char (point-min))
+      (forward-line 3)
+      (indent-according-to-mode)
+      (should (= (current-indentation) 8))))
+  (with-temp-buffer
+    (insert "f :: () {\n    x := 1 +\n}\n")
+    (jai-ts-mode)
+    (let ((jai-ts-mode-indent-offset 4))
+      (goto-char (point-min))
+      (forward-line 1)
+      (end-of-line)
+      (insert "\n")
+      (indent-according-to-mode)
+      (should (>= (current-indentation) 4)))))
+
+(ert-deftest jai-ts-mode-static-if-refontify-region ()
+  (skip-unless (treesit-language-available-p 'jai))
+  (with-temp-buffer
+    (insert "f :: () {\n    #if false {\n        disabled();\n    } else {\n        active();\n    }\n}\n")
+    (jai-ts-mode)
+    (goto-char (point-min))
+    (search-forward "false")
+    (let ((jit-lock-start (match-beginning 0))
+          (jit-lock-end (match-end 0)))
+      (jai-ts-mode--extend-font-lock-region-for-static-if jit-lock-start jit-lock-end 0)
+      (goto-char (point-min))
+      (search-forward "#if")
+      (should (<= jit-lock-start (match-beginning 0)))
+      (search-forward "active();")
+      (should (>= jit-lock-end (point))))))
 
 (ert-deftest jai-ts-mode-local-syntax-error ()
   (skip-unless (treesit-language-available-p 'jai))

@@ -136,13 +136,60 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
   :type '(repeat (list (choice (const nil) string) string (choice (const nil) function) function))
   :group 'jai-ts)
 
+(defun jai-ts-mode--empty-switch-case-body-indent (node parent bol)
+  "Indent an empty line before a switch statement's closing brace.
+When the last switch case has no body yet, tree-sitter reports no NODE
+for the empty line and its PARENT as the enclosing `if_case_statement'
+or `static_if_case_statement'.  Anchor that line to the case so typing
+begins at the body's indent."
+  (when (and (null node)
+             parent
+             (member (treesit-node-type parent)
+                     '("if_case_statement" "static_if_case_statement")))
+    (let ((last-child (car (last (treesit-node-children parent t)))))
+      (when (and last-child
+                 (string= (treesit-node-type last-child) "switch_case")
+                 (save-excursion
+                   (goto-char bol)
+                   (forward-line 1)
+                   (back-to-indentation)
+                   (eq (char-after) ?})))
+        (cons (treesit-node-start last-child)
+              jai-ts-mode-indent-offset)))))
+
+(defun jai-ts-mode--enclosing-static-if (position)
+  "Return the outermost `static_if_statement' around POSITION, or nil."
+  (when (and (>= position (point-min)) (<= position (point-max)))
+    (let ((node (treesit-node-at position 'jai))
+          (found nil))
+      (while node
+        (when (string= (treesit-node-type node) "static_if_statement")
+          (setq found node))
+        (setq node (treesit-node-parent node)))
+      found)))
+
+(defvar jit-lock-start)
+(defvar jit-lock-end)
+
+(defun jai-ts-mode--extend-font-lock-region-for-static-if (start end _old-length)
+  "Extend fontification around a `#if' containing START through END.
+Used on `jit-lock-after-change-extend-region-functions' so editing a
+`#if false' / `#if true' condition immediately updates its branches."
+  (dolist (position (list start (max start (1- end)) (1- start)))
+    (when-let* ((node (jai-ts-mode--enclosing-static-if position)))
+      (setq jit-lock-start (min jit-lock-start (treesit-node-start node))
+            jit-lock-end (max jit-lock-end (treesit-node-end node))))))
+
 ;; NOTE: still working on these, correcting them as I encounter annoyances.
 (defvar jai-ts-mode--indent-rules
   `((jai
+     jai-ts-mode--empty-switch-case-body-indent
      ;;((parent-is "source_file") column-0 0)
      ((node-is ")") parent-bol 0)
      ((node-is "]") parent-bol 0)
      ((node-is "}") parent-bol 0)
+     ((parent-is "^ERROR$") parent-bol jai-ts-mode-indent-offset)
+     ((parent-is "^asm_body$") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "block") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "array_literal") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "struct_literal") parent-bol jai-ts-mode-indent-offset)
@@ -163,6 +210,9 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
      ((parent-is "struct_declaration") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "enum_declaration") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "const_declaration") parent-bol jai-ts-mode-indent-offset)
+     ((parent-is "binary_expression") parent-bol jai-ts-mode-indent-offset)
+     ((parent-is "unary_expression") parent-bol jai-ts-mode-indent-offset)
+     ((parent-is "ifx_expression") parent-bol jai-ts-mode-indent-offset)
      (no-node parent-bol 0)))
   "Tree-sitter indent rules for `jai-ts-mode'.")
 
@@ -394,7 +444,9 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
                                           "tagged_union_binding")
                                       eos)))))))
 
-    (treesit-major-mode-setup)))
+    (treesit-major-mode-setup)
+    (add-hook 'jit-lock-after-change-extend-region-functions
+              #'jai-ts-mode--extend-font-lock-region-for-static-if nil t)))
 
 ;;;###autoload
 (when (treesit-ready-p 'jai)
