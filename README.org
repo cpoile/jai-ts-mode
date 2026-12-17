@@ -27,6 +27,22 @@ To install it you can add this line to your `treesit-language-source-alist`:
 #+end_src
 Afterwards run M-x treesit-install-language-grammar RET jai RET.
 
+** Testing grammar updates
+Restart Emacs after replacing an already loaded parser.  The mode enables
+highlighting for newer syntax only when the installed grammar supports
+the corresponding queries.
+
+The integration tests require a parser with Jai beta 0.3 scope syntax,
+dotless literals, and =using= filters.  Run them from this directory.
+
+#+begin_src sh
+  emacs -Q --batch -L . -l jai-ts-mode-tests.el -f ert-run-tests-batch-and-exit
+#+end_src
+
+Use =M-x treesit-explore-mode= to check the parse around a missing
+highlight.  For example, in ={ item = register(x) }= the identifier
+=register= should be the function child of a =call_expression=.
+
 
 ** Installation
 *** Manual Installation:

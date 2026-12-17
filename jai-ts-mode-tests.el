@@ -63,4 +63,19 @@ f :: () {
        ("sort" . font-lock-function-call-face)
        ("return" . font-lock-keyword-face)))))
 
+(ert-deftest jai-ts-mode-using-faces ()
+  (with-temp-buffer
+    (insert "S :: struct { using,only(w) q: Quaternion; }
+f :: (using,except(x,y) q: Quaternion) {
+    if String.contains(old, \"revenue\") { skip(); }
+    using,map(rename) procs;
+}")
+    (jai-ts-mode-tests--check-faces
+     '(("using" . font-lock-keyword-face)
+       ("only" . font-lock-keyword-face)
+       ("using" . font-lock-keyword-face)
+       ("except" . font-lock-keyword-face)
+       ("contains" . font-lock-function-call-face)
+       ("map" . font-lock-keyword-face)))))
+
 ;;; jai-ts-mode-tests.el ends here

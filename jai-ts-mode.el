@@ -286,40 +286,35 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
     :feature 'constant
     '(([(boolean) (null)] @font-lock-constant-face))))
 
-(defun jai-ts-mode--scope-font-lock-rules ()
-  "Return macro highlighting rules when the installed grammar supports scopes."
-  (when (ignore-errors (treesit-query-compile 'jai '((scope_modifier)) t))
-    (treesit-font-lock-rules
-     :language 'jai
-     :feature 'keyword
-     '((scope_modifier "scope" @font-lock-keyword-face)
-       (return_statement modifier: ["invoker" "macro_constant"] @font-lock-keyword-face))
-     :language 'jai
-     :feature 'punctuation
-     '((scope_modifier ["(" ")"] @font-lock-punctuation-face)
-       (scope_bind_statement ["(" ")" ","] @font-lock-punctuation-face)))))
+(defvar jai-ts-mode--optional-font-lock-rules nil
+  "Cached rules for syntax added in recent versions of the Jai grammar.")
 
-(defun jai-ts-mode--overlay-font-lock-rules ()
-  "Highlight overlays when supported by the installed grammar."
-  (when (ignore-errors (treesit-query-compile 'jai '((overlay_directive)) t))
-    (treesit-font-lock-rules
-     :language 'jai
-     :feature 'keyword
-     '((overlay_directive "using" @font-lock-keyword-face))
-     :language 'jai
-     :feature 'operator
-     '((binary_expression "~" @font-lock-operator-face)))))
-
-(defun jai-ts-mode--block-font-lock-rules ()
-  "Highlight block declarations and conditional loop modifiers when available."
-  (when (ignore-errors (treesit-query-compile 'jai '((ifx_declaration)) t))
-    (treesit-font-lock-rules
-     :language 'jai
-     :feature 'keyword
-     '((ifx_declaration ["ifx" "else"] @font-lock-keyword-face))
-     :language 'jai
-     :feature 'pointer-operator
-     '((for_modifier operator: ["*=" "<="] @font-lock-operator-face)))))
+(defun jai-ts-mode--optional-font-lock-rules ()
+  "Compile each optional query once, skipping syntax unknown to older parsers."
+  (or jai-ts-mode--optional-font-lock-rules
+      (setq jai-ts-mode--optional-font-lock-rules
+            (apply
+             #'append
+             (mapcar
+              (lambda (spec)
+                (condition-case nil
+                    (treesit-font-lock-rules
+                     :language 'jai :feature (car spec)
+                     (treesit-query-compile 'jai (cdr spec) t))
+                  (treesit-query-error nil)))
+              '((keyword
+                 (scope_modifier "scope" @font-lock-keyword-face)
+                 (return_statement modifier: ["invoker" "macro_constant"] @font-lock-keyword-face))
+                (punctuation
+                 (scope_modifier ["(" ")"] @font-lock-punctuation-face)
+                 (scope_bind_statement ["(" ")" ","] @font-lock-punctuation-face))
+                (keyword (overlay_directive "using" @font-lock-keyword-face))
+                (operator (binary_expression "~" @font-lock-operator-face))
+                (keyword (ifx_declaration ["ifx" "else"] @font-lock-keyword-face))
+                (pointer-operator (for_modifier operator: ["*=" "<="] @font-lock-operator-face))
+                (keyword
+                 (using_statement ["except" "only" "map"] @font-lock-keyword-face)
+                 (parameter ["using" "except" "only" "map"] @font-lock-keyword-face))))))))
 
 (defconst jai-ts-mode--defun-function-type-list
   '("procedure_declaration"
@@ -365,9 +360,7 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
 
       ;; Font-lock
     (setq-local treesit-font-lock-settings
-                (append (jai-ts-mode--block-font-lock-rules)
-                        (jai-ts-mode--overlay-font-lock-rules)
-                        (jai-ts-mode--scope-font-lock-rules)
+                (append (jai-ts-mode--optional-font-lock-rules)
                         jai-ts-mode--font-lock-rules))
     (setq-local treesit-font-lock-feature-list
                 '((comment string)
