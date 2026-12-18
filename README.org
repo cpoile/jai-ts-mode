@@ -28,13 +28,12 @@ With =treesit-install-language-grammar=:
 #+end_src
 Then run =M-x treesit-install-language-grammar RET jai RET=.
 
-Or build directly from a local checkout on macOS (for Linux, use
-=-shared -fPIC= and =.so=):
+Or build directly from a cloned =tree-sitter-jai= checkout on macOS (for Linux,
+use =-shared -fPIC= and =.so=):
 #+begin_src sh
 dest="$HOME/.emacs.d/tree-sitter"
 mkdir -p "$dest"
-cc -O2 -dynamiclib -Isrc src/parser.c src/scanner.c -o "$dest/jai-new.dylib" &&
-  mv "$dest/jai-new.dylib" "$dest/libtree-sitter-jai.dylib"
+cc -O2 -dynamiclib -Isrc src/parser.c src/scanner.c -o "$dest/libtree-sitter-jai.dylib"
 #+end_src
 Restart Emacs after replacing an already-loaded library and verify
 =M-: (treesit-ready-p 'jai)= returns =t=.
