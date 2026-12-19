@@ -86,5 +86,16 @@ B :: struct { new: int; } main :: (alias: Alias) { " expr ". }"))
         (write-region "// moved\nAlias :: B; variable: B;" nil "lib.jai" nil 'silent)
         (should-not (gethash "old" (funcall members)))))))
 
+(ert-deftest jai-ts-mode-aggregate-promoted-scope ()
+  (let ((source "Inner :: struct { global: int; }
+Outer :: struct { Inner :: struct { nested: int; } using a: Inner; }
+Child :: struct { using item: Outer.Inner; }
+Box :: struct (T: Type) { value: T; }
+Wrapper :: struct { using box: Box(Inner); }
+main :: (o: Outer, c: Child, w: Wrapper) { "))
+    (should (equal '("Inner" "a" "nested") (jai-ts-mode-inference-test (concat source "o.| }"))))
+    (should (equal '("item" "nested") (jai-ts-mode-inference-test (concat source "c.| }"))))
+    (should (equal '("global") (jai-ts-mode-inference-test (concat source "w.value.| }"))))))
+
 (provide 'jai-ts-mode-aggregate-test)
 ;;; jai-ts-mode-aggregate-test.el ends here

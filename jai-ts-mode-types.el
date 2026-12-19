@@ -50,12 +50,18 @@
 (cl-defstruct jai-ts-mode-types--instance
   "One parameterized struct lookup.  Fields stay in their declaring module.
 Arguments are interpreted in the caller's scope, including outer bindings."
-  origin bindings caller locals call nested)
+  origin bindings caller locals call nested promotions)
 
 (defun jai-ts-mode-types--origin (entry namespace)
   "Resolve type names relative to their declaring module."
-  (if (jai-ts-mode-types--instance-p namespace) namespace
-    (jai-ts-mode-types--source-origin entry namespace)))
+  (if (not (jai-ts-mode-types--instance-p namespace))
+      (jai-ts-mode-types--source-origin entry namespace)
+    ;; A promoted field retains the lexical environment of its own type.
+    (let ((scope namespace) found)
+      (while (and (jai-ts-mode-types--instance-p scope)
+                  (not (setq found (assq entry (jai-ts-mode-types--instance-promotions scope)))))
+        (setq scope (jai-ts-mode-types--instance-origin scope)))
+      (if found (cdr found) namespace))))
 
 (defun jai-ts-mode-types--source-origin (entry namespace)
   (let* ((view (or (and jai-ts-mode-types--views (gethash namespace jai-ts-mode-types--views))
@@ -118,20 +124,24 @@ Arguments are interpreted in the caller's scope, including outer bindings."
               ((zerop indices)
                (let* ((direct (jai-ts-mode-types--members entry))
                       (names (mapcar #'jai-ts-mode-entry-name direct))
+                      (scope (and (seq-some #'jai-ts-mode-entry-using direct)
+                                  (jai-ts-mode-types--nested-scope (cons direct origin))))
                       promoted)
                  (dolist (field direct)
                    (when-let* ((filter (jai-ts-mode-entry-using field))
-                               (base (jai-ts-mode-types--resolve (jai-ts-mode-entry-type field) origin locals 0))
-                               ;; Promoting those fields would discard their type arguments.
-                               ((not (jai-ts-mode-types--instance-p (cdr base)))))
-                     (dolist (child (car base))
-                       (let ((name (jai-ts-mode-entry-name child)))
-                         (when (and (not (member name names)) (jai-ts-mode-index--allowed filter name))
-                           (let ((copy (copy-jai-ts-mode-entry child)))
-                             (when (and (cdr base) (not (jai-ts-mode-entry-module copy)))
-                               (setf (jai-ts-mode-entry-module copy) (nth 1 (cdr base))))
-                             (push copy promoted)))))))
-                 (cons (append direct (delete-dups (nreverse promoted))) origin))))))))
+                               (base (jai-ts-mode-types--resolve (jai-ts-mode-entry-type field)
+                                                                 (or scope origin) locals 0)))
+                     (let ((context (or (jai-ts-mode-types--nested-scope base) (cdr base))))
+                       (dolist (child (car base))
+                         (let ((name (jai-ts-mode-entry-name child)))
+                           (when (and (not (member name names)) (jai-ts-mode-index--allowed filter name))
+                             (push (cons child (jai-ts-mode-types--origin child context)) promoted)))))))
+                 (if (null promoted) (cons direct origin)
+                   ;; Keep type arguments on this lookup only.  The source
+                   ;; entries may be shared by several specializations.
+                   (setq promoted (delete-dups (nreverse promoted)))
+                   (cons (append direct (mapcar #'car promoted))
+                         (make-jai-ts-mode-types--instance :origin origin :promotions promoted))))))))))
 
 (defun jai-ts-mode-types--nested-scope (base)
   "Retain enclosing type declarations when selecting a member of BASE."
