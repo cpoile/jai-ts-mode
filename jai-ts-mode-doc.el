@@ -38,10 +38,12 @@
   (save-excursion
     (goto-char start)
     (let* ((jai-ts-mode-index-typing t)
-           (locals (jai-ts-mode-visible-locals (treesit-node-at (point) 'jai) (point))))
+           (node (treesit-node-at (point) 'jai))
+           (locals (jai-ts-mode-visible-locals node (point))))
       (if (eq (char-before) ?.)
           (jai-ts-mode-index-get name (jai-ts-mode-context-at-dot (1- (point)) locals))
-        (jai-ts-mode-types--lookup name nil locals)))))
+        (if (assoc name locals) (jai-ts-mode-types--lookup name nil locals)
+          (jai-ts-mode-types-lookup name node))))))
 
 (defun jai-ts-mode-doc-provider (table locals &optional start)
   "Return a lazy documentation callback for TABLE and LOCALS.

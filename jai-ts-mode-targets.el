@@ -76,8 +76,7 @@ SHARED is a common table for unqualified names in a reference search."
    (t
     (let* ((member (and node (equal (treesit-node-field-name node) "member")))
            (fn (if member (treesit-node-parent node) node))
-           (entries (if (and shared (not member)) (gethash name shared)
-                      (jai-ts-mode-types-lookup name node))))
+           (entries (jai-ts-mode-types-lookup name node shared)))
       (if (and (cdr entries) fn (equal (treesit-node-field-name fn) "function"))
           (jai-ts-mode-call-filter entries (treesit-node-parent fn)
                                    (jai-ts-mode-visible-locals node (treesit-node-start node)))

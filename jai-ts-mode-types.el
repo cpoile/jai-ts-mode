@@ -365,14 +365,20 @@ Bound the number of distinct branches even if every overload differs."
       (setq node (treesit-node-parent node)))
     (jai-ts-mode-index--table (car (jai-ts-mode-types--expression receiver locals 0 0)))))
 
-(defun jai-ts-mode-types-lookup (name node)
-  "Resolve NAME at NODE for both Eldoc and definition jumps."
+(require 'jai-ts-mode-using)
+
+(defun jai-ts-mode-types-lookup (name node &optional shared)
+  "Resolve NAME at NODE, using SHARED for global reference candidates."
   (if (and node (equal (treesit-node-field-name node) "member"))
       (let* ((obj (treesit-node-child (treesit-node-parent node) 0 t))
              (locals (jai-ts-mode-visible-locals node (treesit-node-start node)))
              (members (car (jai-ts-mode-types--expression obj locals 0 0))))
         (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) members))
-    (jai-ts-mode-index-get name (jai-ts-mode-index-view))))
+    (let* ((table (and node (jai-ts-mode-using-members node (treesit-node-start node))))
+           (entries (if table (gethash name table :absent) :absent)))
+      (if (eq entries :absent)
+          (jai-ts-mode-index-get name (or shared (jai-ts-mode-index-view)))
+        entries))))
 
 (provide 'jai-ts-mode-types)
 ;;; jai-ts-mode-types.el ends here

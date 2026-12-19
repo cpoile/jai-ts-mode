@@ -76,7 +76,7 @@
          (locals (jai-ts-mode-visible-locals node start))
          (member (eq (char-before start) ?.))
          (table (if member (jai-ts-mode-context-at-dot (1- start) locals)
-                  (jai-ts-mode-index-view)))
+                  (jai-ts-mode-using-view (jai-ts-mode-index-view) node start)))
          (candidates (when table
                        (jai-ts-mode-index-completion-table table (unless member locals)))))
     (when candidates
