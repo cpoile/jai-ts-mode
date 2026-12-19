@@ -268,7 +268,9 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                                        (buffer-substring-no-properties start end))))))
            (type (unless (or proc (equal kind "struct_declaration"))
                    (jai-ts-mode-index--entry-type node id kind value)))
-           (parameters (and proc (jai-ts-mode-index--parameters proc (point))))
+           (parameters (cond (proc (jai-ts-mode-index--parameters proc (point)))
+                             ((equal kind "struct_declaration")
+                              (jai-ts-mode-index--parameters node (point)))))
            (returns (when result
                       (cl-loop for part in (treesit-node-children result t)
                                for rtype = (pcase (treesit-node-type part)

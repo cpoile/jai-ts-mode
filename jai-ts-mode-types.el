@@ -47,8 +47,17 @@
 (defvar jai-ts-mode-types--views nil
   "Active namespace-to-view map for resolving declaring modules.")
 
+(cl-defstruct jai-ts-mode-types--instance
+  "One parameterized struct lookup.  Fields stay in their declaring module.
+Arguments are interpreted in the caller's scope, including outer bindings."
+  origin bindings caller locals call)
+
 (defun jai-ts-mode-types--origin (entry namespace)
   "Resolve type names relative to their declaring module."
+  (if (jai-ts-mode-types--instance-p namespace) namespace
+    (jai-ts-mode-types--source-origin entry namespace)))
+
+(defun jai-ts-mode-types--source-origin (entry namespace)
   (let* ((view (or (and jai-ts-mode-types--views (gethash namespace jai-ts-mode-types--views))
                    (and jai-ts-mode-index-typing
                         (nth 4 (cdr (assoc namespace jai-ts-mode-index--snapshots))))))
@@ -75,6 +84,12 @@
 
 (defvar jai-ts-mode-types--memo nil)
 
+(defun jai-ts-mode-types--declared-type (entry)
+  "Follow ENTRY's type only while its source version is current."
+  (and (jai-ts-mode-index-hydrate entry)
+       (jai-ts-mode-index--entry-current-p entry)
+       (jai-ts-mode-entry-type entry)))
+
 (defun jai-ts-mode-types--locals (entry)
   "Use bindings at ENTRY's declaration, never those of a distant caller."
   (when (eq (jai-ts-mode-entry-scope entry) 'local)
@@ -98,17 +113,17 @@
       (let ((jai-ts-mode-types--path (cons key jai-ts-mode-types--path))
             (origin (jai-ts-mode-types--origin entry ns))
             (locals (jai-ts-mode-types--locals entry)))
-        (cond ((and (equal (jai-ts-mode-entry-kind entry) "const_declaration")
-                    (progn (jai-ts-mode-index-hydrate entry)
-                           (jai-ts-mode-entry-type entry)))
-               (jai-ts-mode-types--resolve (jai-ts-mode-entry-type entry) origin locals indices))
+        (cond ((equal (jai-ts-mode-entry-kind entry) "const_declaration")
+               (jai-ts-mode-types--resolve (jai-ts-mode-types--declared-type entry) origin locals indices))
               ((zerop indices)
                (let* ((direct (jai-ts-mode-types--members entry))
                       (names (mapcar #'jai-ts-mode-entry-name direct))
                       promoted)
                  (dolist (field direct)
                    (when-let* ((filter (jai-ts-mode-entry-using field))
-                               (base (jai-ts-mode-types--resolve (jai-ts-mode-entry-type field) origin locals 0)))
+                               (base (jai-ts-mode-types--resolve (jai-ts-mode-entry-type field) origin locals 0))
+                               ;; Promoting those fields would discard their type arguments.
+                               ((not (jai-ts-mode-types--instance-p (cdr base)))))
                      (dolist (child (car base))
                        (let ((name (jai-ts-mode-entry-name child)))
                          (when (and (not (member name names)) (jai-ts-mode-index--allowed filter name))
@@ -118,7 +133,63 @@
                              (push copy promoted)))))))
                  (cons (append direct (delete-dups (nreverse promoted))) origin))))))))
 
-(defun jai-ts-mode-types--resolve (type namespace locals indices)
+(defun jai-ts-mode-types--qualified (names namespace locals)
+  "Look up NAMES through imports or nested type declarations."
+  (let ((entries (jai-ts-mode-types--lookup (pop names) namespace locals)))
+    (while (and names (length= entries 1))
+      (let ((entry (car entries)) (name (pop names)))
+        (if-let* ((file (and (jai-ts-mode-index--entry-current-p entry)
+                             (jai-ts-mode-index-target entry))))
+            (setq namespace (cons 'module file)
+                  entries (jai-ts-mode-types--lookup name namespace locals))
+          (let ((base (jai-ts-mode-types--aggregate entry namespace 0)))
+            (setq namespace (cdr base)
+                  entries (seq-filter
+                           (lambda (e)
+                             (and (equal name (jai-ts-mode-entry-name e))
+                                  (member (jai-ts-mode-entry-kind e)
+                                          '("struct_declaration" "enum_declaration" "const_declaration"))))
+                           (car base)))))))
+    (when (and (null names) (length= entries 1))
+      (cons (car entries) namespace))))
+
+(defun jai-ts-mode-types--type-arguments (text)
+  "Split positional type arguments, keeping nested applications together."
+  (let ((start 0) (index 0) (level 0) args)
+    (while (and (<= 0 level 24) (string-match (rx (any "(),")) text index))
+      (setq index (match-end 0))
+      (pcase (aref text (1- index))
+        (?\( (cl-incf level))
+        (?\) (cl-decf level))
+        (?, (when (zerop level)
+              (push (substring text start (1- index)) args)
+              (setq start index)))))
+    (push (substring text start) args)
+    (when (and (zerop level) (not (member "" args))) (nreverse args))))
+
+(defun jai-ts-mode-types--instantiate (entry ns args caller locals call)
+  "Return direct fields of ENTRY with simple type parameters bound to ARGS."
+  (when-let* (((equal (jai-ts-mode-entry-kind entry) "struct_declaration"))
+              ((jai-ts-mode-index-hydrate entry))
+              (params (jai-ts-mode-entry-parameters entry))
+              ((length= params (length args)))
+              ((seq-every-p (lambda (p) (equal (nth 3 p) "Type")) params))
+              (fields (jai-ts-mode-types--members entry)))
+    (cons fields (make-jai-ts-mode-types--instance
+                  :origin (jai-ts-mode-types--origin entry ns)
+                  :bindings (cl-mapcar #'cons (mapcar #'car params) args)
+                  :caller caller :locals locals :call call))))
+
+(defun jai-ts-mode-types--actual (instance type indices)
+  "Interpret TYPE at its application site, including a result such as Box(T)."
+  (let* ((call (jai-ts-mode-types--instance-call instance))
+         (generic (and call (jai-ts-mode-call-generic (nth 0 call) (nth 1 call) type indices))))
+    (cond ((eq generic :unresolved) nil)
+          (generic (jai-ts-mode-types--argument generic (nth 2 call) (nth 3 call)))
+          (t (jai-ts-mode-types--resolve type (jai-ts-mode-types--instance-caller instance)
+                                         (jai-ts-mode-types--instance-locals instance) indices call)))))
+
+(defun jai-ts-mode-types--resolve (type namespace locals indices &optional call)
   "Resolve an explicit TYPE with INDICES subscripts, retaining module context."
   (when type
     (let ((jai-ts-mode-types--views (or jai-ts-mode-types--views
@@ -128,16 +199,24 @@
                   (string-match (rx bos (or (seq "[" (* (not (any "]"))) "]") "*")) type))
         (setq type (substring type (match-end 0)) indices (1- indices)))
       (when (string-match (rx bos (* "*") (group (+ (any alnum "_"))
-                                                 (* "." (+ (any alnum "_")))) eos) type)
-        (let* ((names (split-string (match-string 1 type) "\\."))
-               (entries (jai-ts-mode-types--lookup (pop names) namespace locals))
-               file)
-          (while (and names (length= entries 1)
-                      (setq file (jai-ts-mode-index-target (car entries))))
-            (setq namespace (cons 'module file)
-                  entries (jai-ts-mode-types--lookup (pop names) namespace locals)))
-          (when (and (null names) (length= entries 1))
-            (jai-ts-mode-types--aggregate (car entries) namespace indices)))))))
+                                                 (* "." (+ (any alnum "_"))))
+                              (? "(" (group (+ (any alnum "_.*[](),"))) ")") eos) type)
+        (let* ((name (match-string 1 type))
+               (args (match-string 2 type))
+               (instance (and (jai-ts-mode-types--instance-p namespace) namespace))
+               (actual (and instance (assoc name (jai-ts-mode-types--instance-bindings instance)))))
+          (if actual
+              (unless args (jai-ts-mode-types--actual instance (cdr actual) indices))
+            (when-let* ((target (jai-ts-mode-types--qualified
+                                 (split-string name "\\.")
+                                 (if instance (jai-ts-mode-types--instance-origin instance) namespace)
+                                 locals)))
+              (if args
+                  (when (zerop indices)
+                    (jai-ts-mode-types--instantiate (car target) (cdr target)
+                                                    (jai-ts-mode-types--type-arguments args)
+                                                    namespace locals call))
+                (jai-ts-mode-types--aggregate (car target) (cdr target) indices)))))))))
 
 (defun jai-ts-mode-types--iterator (node locals)
   "Return the sequence of a named or implicit element binding at NODE."
@@ -168,7 +247,9 @@ Bound the number of distinct branches even if every overload differs."
   (let ((arg (car binding)) (indices (cdr binding)))
     (if (stringp arg)
         (jai-ts-mode-types--resolve arg nil locals indices)
-      (let* ((key (list (treesit-node-start arg) (treesit-node-end arg) indices depth))
+      (let* ((jai-ts-mode-types--arguments (or jai-ts-mode-types--arguments
+                                               (make-hash-table :test #'equal)))
+             (key (list (treesit-node-start arg) (treesit-node-end arg) indices depth))
              (cached (gethash key jai-ts-mode-types--arguments 'unknown)))
         (cond ((not (eq cached 'unknown)) cached)
               ((< (hash-table-count jai-ts-mode-types--arguments) 128)
@@ -217,14 +298,20 @@ Bound the number of distinct branches even if every overload differs."
                                  for result = (nth (or slot 0) (jai-ts-mode-entry-returns e))
                                  for generic = (jai-ts-mode-call-generic e node result indices)
                                  ;; A void overload cannot provide a receiver.
-                                 when (jai-ts-mode-entry-result e)
+                                 when (or (jai-ts-mode-entry-result e)
+                                          (equal (jai-ts-mode-entry-kind e) "struct_declaration"))
                                  collect (cond
+                                          ((equal (jai-ts-mode-entry-kind e) "struct_declaration")
+                                           (jai-ts-mode-types--resolve (treesit-node-text node t)
+                                                                       nil locals indices))
                                           ((eq generic :unresolved) nil)
                                           (generic (jai-ts-mode-types--argument generic locals depth))
                                           (t
                                            (jai-ts-mode-types--resolve
                                             result (jai-ts-mode-types--origin e (cdr selected))
-                                            (jai-ts-mode-types--locals e) indices)))))))
+                                            (jai-ts-mode-types--locals e) indices
+                                            (and result (string-search "(" result)
+                                                 (list e node locals depth)))))))))
            (when (length= types 1) (car types))))
         ((or "identifier" "member_expression")
          (if-let* ((iter (jai-ts-mode-types--iterator node locals)))
@@ -245,8 +332,7 @@ Bound the number of distinct branches even if every overload differs."
                    (cons (apply #'append (hash-table-values table)) module)))
                 ((and (not (member (jai-ts-mode-entry-kind entry)
                                    '("struct_declaration" "enum_declaration" "procedure_declaration")))
-                      (progn (jai-ts-mode-index-hydrate entry)
-                             (jai-ts-mode-entry-type entry)))
+                      (jai-ts-mode-types--declared-type entry))
                  (jai-ts-mode-types--resolve (jai-ts-mode-entry-type entry)
                                              (jai-ts-mode-types--origin entry ns)
                                              (jai-ts-mode-types--locals entry)
