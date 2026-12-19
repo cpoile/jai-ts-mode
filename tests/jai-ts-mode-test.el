@@ -21,6 +21,41 @@
     (search-forward (car pair))
     (should (eq (get-text-property (1- (point)) 'face) (cdr pair)))))
 
+(ert-deftest jai-ts-mode-declaration-names ()
+  (with-temp-buffer
+    (insert "S :: struct { a, b: int; }\nE :: enum { A; B :: A; }\n"
+            "K :: other;\nf :: (x: $T, y: int = K) -> (r: int) { "
+            "d, e := g(x); d = y; for v, i: items { g(i); } "
+            "g(x = x); return d; }")
+    (jai-ts-mode)
+    (let ((root (treesit-buffer-root-node)))
+      (should-not (treesit-node-check root 'has-error))
+      (should (equal (mapcar (lambda (n) (treesit-node-text n t))
+                             (seq-filter #'jai-ts-mode-declaration-name-p
+                                         (treesit-query-capture root '((identifier) @id) nil nil t)))
+                     '("S" "a" "b" "E" "A" "B" "K" "f" "x" "T" "y" "r" "d" "e" "v" "i"))))))
+
+(ert-deftest jai-ts-mode-local-polymorphic-type ()
+  (with-temp-buffer
+    (insert "f :: (x: $T, y: T) -> T { z: T = x; v: Lib.T; return z; }")
+    (jai-ts-mode)
+    (search-backward "$T")
+    (should (equal "T" (save-excursion (forward-char) (thing-at-point 'symbol t))))
+    (should (= 4 (length (jai-ts-mode-local-occurrences (treesit-node-at (1+ (point)))))))))
+
+(ert-deftest jai-ts-mode-local-shadowing ()
+  (with-temp-buffer
+    (insert "f :: (x: int) -> (y: int) { y = x; { x := x; log(x); } "
+            "for x: x log(x); log(x = x, a.x); return y; }")
+    (jai-ts-mode)
+    (should-not (treesit-node-check (treesit-buffer-root-node) 'has-error))
+    (dolist (group '((7 33 43 63 81) (19 29 97) (38 50) (60 69)))
+      (dolist (pos group)
+        (should (equal group (mapcar #'treesit-node-start
+                                    (jai-ts-mode-local-occurrences (treesit-node-at pos)))))))
+    (dolist (pos '(1 77 86))
+      (should-not (jai-ts-mode-local-occurrences (treesit-node-at pos))))))
+
 (ert-deftest jai-ts-mode-navigation-at-end-of-buffer ()
   (skip-unless (treesit-language-available-p 'jai))
   (dolist (suffix '("" "\n"))

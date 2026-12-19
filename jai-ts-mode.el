@@ -45,6 +45,7 @@
 ;;; Code:
 
 (require 'compile)
+(require 'seq)
 (require 'treesit)
 
 (defgroup jai-ts nil
@@ -72,6 +73,8 @@
 
     ;; additional symbols
     (modify-syntax-entry ?_ "w" table)
+    ;; Polymorphic prefixes are separate tokens from the identifier.
+    (modify-syntax-entry ?$ "." table)
 
     ;; NOTE:  Make _ not part of word syntax (i.e., treat _ as a subword boundary) by adding this to your init.el:
     ;;(modify-syntax-entry ?_ "_" jai-ts-mode--syntax-table)
@@ -341,6 +344,135 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
              ;; Some intermediate legacy parsers lack individual modifiers.
              (when strict (signal (car err) (cdr err))))))
         (setq jai-ts-mode--cached-rules (append rules jai-ts-mode--font-lock-rules)))))
+
+(defun jai-ts-mode-declaration-name-p (node)
+  "Return non-nil when NODE introduces a name in Jai."
+  (when (equal (treesit-node-type node) "identifier")
+    (let ((parent (treesit-node-parent node)))
+      (pcase (treesit-node-type parent)
+        ((or "procedure_declaration" "struct_declaration" "enum_declaration"
+             "const_declaration" "variable_declaration" "parameter"
+             "named_return" "tagged_union_kind")
+         (equal (treesit-node-field-name node) "name"))
+        ((or "iterator_binding" "polymorphic_type") t)
+        ("expression_statement"
+         ;; Bare enum members parse as statements in the enum's block.
+         (let ((block (treesit-node-parent parent)))
+           (and (equal (treesit-node-type block) "block")
+                (member (treesit-node-type (treesit-node-parent block))
+                        '("enum_declaration" "enum_type")))))))))
+
+(defun jai-ts-mode-source-directive (node)
+  "Return (KIND PATH) for a literal source import or load at NODE.
+KIND is one of module, dir, file or load.  Ignore string imports,
+library directives and arguments passed to parameterized modules."
+  (when-let* ((import (treesit-parent-until node (rx bos "import" eos) t))
+              (children (seq-remove (lambda (child) (treesit-node-check child 'extra))
+                                    (treesit-node-children import t)))
+              (directive (treesit-node-text (pop children) t)))
+    (let (modifiers)
+      (while (equal (treesit-node-type (car children)) "identifier")
+        (push (treesit-node-text (pop children) t) modifiers))
+      (when-let* ((literal (car children))
+                  ((equal (treesit-node-type literal) "string"))
+                  ((or (treesit-node-eq node import)
+                       (<= (treesit-node-end node) (treesit-node-end literal))))
+                  (kind (cond ((equal directive "#load") 'load)
+                              ((not (equal directive "#import")) nil)
+                              ((member "string" modifiers) nil)
+                              ((member "file" modifiers) 'file)
+                              ((member "dir" modifiers) 'dir)
+                              (t 'module)))
+                  (text (treesit-node-text literal t))
+                  ((and (> (length text) 2) (string-suffix-p "\"" text))))
+        (list kind (substring text 1 -1))))))
+
+(defun jai-ts-mode-source-index ()
+  "Collect file-scope declarations and source dependencies.
+Return (NAMES . IMPORTS).  NAMES pairs each name with its position,
+and IMPORTS pairs an optional namespace with a source directive."
+  (let ((pending (treesit-node-children (treesit-buffer-root-node 'jai) t))
+        names imports)
+    (while pending
+      (let* ((node (pop pending))
+             (kind (treesit-node-type node)))
+        (cond
+         ((member kind '("static_if_statement" "block" "expression_statement"))
+          (setq pending (append (treesit-node-children node t) pending)))
+         ((equal kind "import")
+          (when-let* ((spec (jai-ts-mode-source-directive node)))
+            (push (cons nil spec) imports)))
+         ((member kind '("procedure_declaration" "variable_declaration"
+                         "const_declaration" "enum_declaration" "struct_declaration"))
+          (dolist (child (treesit-node-children node t))
+            (when (jai-ts-mode-declaration-name-p child)
+              (push (cons (treesit-node-text child t) (treesit-node-start child)) names)))
+          (when-let* ((value (treesit-node-child-by-field-name node "value"))
+                      ((equal (treesit-node-type value) "import"))
+                      (spec (jai-ts-mode-source-directive value))
+                      (name (treesit-node-child-by-field-name node "name")))
+            (push (cons (treesit-node-text name t) spec) imports))))))
+    (cons (nreverse names) (nreverse imports))))
+
+(defun jai-ts-mode--enclosing-procedure (node)
+  "Return the nearest procedure with its body, stopping at type boundaries."
+  (let ((owner (treesit-parent-until
+                node (rx bos (or "procedure_declaration" "procedure_literal"
+                                  "struct_declaration" "enum_declaration"
+                                  "struct_type" "enum_type") eos))))
+    (and owner (member (treesit-node-type owner)
+                       '("procedure_declaration" "procedure_literal"))
+         owner)))
+
+(defun jai-ts-mode--local-range (node proc)
+  "Return the scope of binding NODE in PROC as a half-open range."
+  (let* ((decl (treesit-node-parent node))
+         (owner (treesit-node-parent decl)))
+    (pcase (treesit-node-type decl)
+      ((or "variable_declaration" "const_declaration")
+       ;; An initializer can still refer to the outer binding.
+       (when (equal (treesit-node-type owner) "block")
+         (cons (treesit-node-end decl) (treesit-node-end owner))))
+      ("iterator_binding"
+       (when-let* ((body (treesit-node-child-by-field-name owner "body")))
+         (cons (treesit-node-start body) (treesit-node-end body))))
+      ((or "parameter" "named_return" "polymorphic_type")
+       (when-let* ((signature (treesit-parent-until decl (rx bos "procedure" eos)))
+                   ((treesit-node-eq (treesit-node-parent signature) proc)))
+         (cons (treesit-node-end decl) (treesit-node-end proc)))))))
+
+(defun jai-ts-mode-local-occurrences (node)
+  "Return (DECLARATION . USES) for a lexical local at NODE, or nil.
+Resolve only plain identifiers in the same procedure.  Leave members,
+argument labels, globals and unresolved names to other backends."
+  (when-let* (((equal (treesit-node-type node) "identifier"))
+              (proc (jai-ts-mode--enclosing-procedure node))
+              (name (treesit-node-text node t))
+              (matches (treesit-query-capture
+                        proc `(((identifier) @id (:equal @id ,name))) nil nil t)))
+    (let (bindings target)
+      ;; Walk matches in source order.  An inner binding wins only while
+      ;; inside its range, including for single-statement loop bodies.
+      (dolist (id matches)
+        (when (treesit-node-eq (jai-ts-mode--enclosing-procedure id) proc)
+          (let ((pos (treesit-node-start id))
+                (parent (treesit-node-parent id)))
+            (cond
+             ((jai-ts-mode-declaration-name-p id)
+              (when-let* ((range (jai-ts-mode--local-range id proc)))
+                (push (list range id) bindings)
+                (when (treesit-node-eq id node) (setq target (cdar bindings)))))
+             ((not (or (equal (treesit-node-field-name id) "member")
+                       (and (equal (treesit-node-type parent) "field_initializer")
+                            (equal (treesit-node-field-name id) "name"))))
+              (when-let* ((binding (seq-find
+                                    (lambda (b) (and (<= (caar b) pos)
+                                                     (< pos (cdar b))))
+                                    bindings))
+                          (group (cdr binding)))
+                (push id (cdr group))
+                (when (treesit-node-eq id node) (setq target group))))))))
+      (when target (cons (car target) (nreverse (cdr target)))))))
 
 (defconst jai-ts-mode--defun-function-type-list
   '("procedure_declaration"
