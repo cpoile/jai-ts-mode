@@ -499,6 +499,23 @@ on case-insensitive systems so `get-file-buffer' handles casing."
             (puthash file buf table))))
       table)))
 
+(defun jai-ts-mode-index--disk-version (file &optional visit-target)
+  "Return FILE's disk identity, optionally honoring a visited symlink target."
+  (let* ((file-name-handler-alist
+          (if (or (null file-name-handler-alist) (not (file-remote-p file)))
+              nil file-name-handler-alist))
+         (attrs (file-attributes file))
+         (target (and attrs (stringp (file-attribute-type attrs))
+                      (file-truename file))))
+    (if-let* ((buf (and target visit-target (find-buffer-visiting target))))
+        (with-current-buffer buf (cons buf (buffer-chars-modified-tick)))
+      (when-let* ((actual (if target (file-attributes target) attrs)))
+        (list (file-attribute-modification-time actual)
+              (file-attribute-size actual)
+              (file-attribute-modes actual)
+              (file-attribute-status-change-time actual)
+              target)))))
+
 (defun jai-ts-mode-index--version (file &optional now buffers)
   ;; Evict unused files, never an entire active project at a size boundary.
   (let ((now (or now (float-time))))
@@ -514,26 +531,7 @@ on case-insensitive systems so `get-file-buffer' handles casing."
                jai-ts-mode-index--access)))
   (if-let* ((buf (if buffers (gethash file buffers) (get-file-buffer file))))
       (with-current-buffer buf (cons buf (buffer-chars-modified-tick)))
-    (let ((file-name-handler-alist
-           (if (or (null file-name-handler-alist) (not (file-remote-p file)))
-               nil file-name-handler-alist)))
-      (when-let* ((attrs (file-attributes file)))
-        ;; File attributes describe a leaf symlink itself.  Include the
-        ;; destination so both edits and retargeting invalidate the index.
-        (if (stringp (file-attribute-type attrs))
-            (let ((target (file-truename file)))
-              (if-let* ((buf (find-buffer-visiting target)))
-                  (with-current-buffer buf (cons buf (buffer-chars-modified-tick)))
-                (when-let* ((actual (file-attributes target)))
-                  (list (file-attribute-modification-time actual)
-                        (file-attribute-size actual)
-                        (file-attribute-modes actual)
-                        (file-attribute-status-change-time actual)
-                        target))))
-          (list (file-attribute-modification-time attrs)
-                (file-attribute-size attrs)
-                (file-attribute-modes attrs)
-                (file-attribute-status-change-time attrs)))))))
+    (jai-ts-mode-index--disk-version file t)))
 
 (defconst jai-ts-mode-index--fast-syntax-table
   (let ((table (make-syntax-table)))
@@ -1184,6 +1182,13 @@ requires full Tree-sitter parsing."
       (concat (jai-ts-mode-index--dir-truename (file-name-directory file) directories)
               (file-name-nondirectory file)))))
 
+(defun jai-ts-mode-index--observe-alias (file)
+  "Track FILE even if another spelling already supplied its declarations.
+An import or load through a symlink can be retargeted independently."
+  (when (and file jai-ts-mode-index--observed
+             (not (gethash file jai-ts-mode-index--observed)))
+    (puthash file (jai-ts-mode-index--version file) jai-ts-mode-index--observed)))
+
 (defun jai-ts-mode-index--closure (file &optional reverse anonymous-entries)
   "Visit #load edges once.  REVERSE includes verified parent source files.
 Reuse ANONYMOUS-ENTRIES for a root without a visited file."
@@ -1203,7 +1208,8 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
     (while todo
       (let* ((path (pop todo))
              (key (and path (jai-ts-mode-index--canonical path directories))))
-        (unless (gethash key seen)
+        (if (gethash key seen)
+            (jai-ts-mode-index--observe-alias path)
           (puthash key t seen)
           (let ((entries (if (and (not path) anonymous-entries) anonymous-entries
                            (jai-ts-mode-index--file path))))
@@ -1279,10 +1285,11 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
   (let ((key (jai-ts-mode-index--canonical
               file (or jai-ts-mode-index--directories
                        (make-hash-table :test #'equal)))))
-    (or (gethash key jai-ts-mode-index--memo)
-        (unless (member key visited)
-          (puthash key (jai-ts-mode-index--read-exports file key visited)
-                   jai-ts-mode-index--memo)))))
+    (prog1 (or (gethash key jai-ts-mode-index--memo)
+               (unless (member key visited)
+                 (puthash key (jai-ts-mode-index--read-exports file key visited)
+                          jai-ts-mode-index--memo)))
+      (jai-ts-mode-index--observe-alias file))))
 
 (defun jai-ts-mode-index--read-exports (file key &optional visited)
   "Follow public imports, stopping cycles on the current path."
@@ -1508,6 +1515,7 @@ resolution context.  Ordinary private declarations stay in the overlay."
                              (with-current-buffer (car now-ver)
                                (and (not (buffer-modified-p))
                                     (equal (visited-file-modtime) (car previous))
+                                    (equal previous (jai-ts-mode-index--disk-version file))
                                     (or (null (nth 4 previous))
                                         (equal (nth 4 previous)
                                                (file-truename (buffer-file-name)))))))))
