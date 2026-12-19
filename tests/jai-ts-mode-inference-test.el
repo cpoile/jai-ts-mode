@@ -94,4 +94,23 @@ pair :: () -> V,W {} main :: () { a,b := " expr "; b.| }"))))))
                          (concat source "S :: struct { using a: T23; using b: T0; }
 main :: (v: S) { v.| }"))))))
 
+(ert-deftest jai-ts-mode-generic-pointer-indices ()
+  (dolist (expr '("ptr(v)[0]." "get(ps)[0]."))
+    (should (equal '("x") (jai-ts-mode-inference-test
+                            (concat "V :: struct { x: int; } ptr :: (v: $T) -> *T {}
+get :: (p: *$T) -> T {} main :: (v: V, ps: *[]V) { " expr "| }")))))
+  (should-not (jai-ts-mode-inference-test
+               "V :: struct { x: int; } get :: (p: *$T) -> T {} main :: (p: *V) { get(p)[0].| }")))
+
+(ert-deftest jai-ts-mode-generic-overload-budget ()
+  (let ((expr "v") (calls 0) (fn (symbol-function 'jai-ts-mode-call-generic)))
+    (dotimes (_ 10) (setq expr (concat "f(" expr ", unknown)")))
+    (cl-letf (((symbol-function 'jai-ts-mode-call-generic)
+               (lambda (&rest args) (cl-incf calls) (apply fn args))))
+      (should (equal '("x") (jai-ts-mode-inference-test
+                            (concat "V :: struct { x: int; } f :: (v: $T, a: bool) -> T {}
+f :: (v: $T, a: string) -> T {} main :: (v: V) { " expr ".| }"))))
+      (should (<= calls 20))))
+  (should (jai-ts-mode-call--compatible "Int" "bool")))
+
 (provide 'jai-ts-mode-inference-test)

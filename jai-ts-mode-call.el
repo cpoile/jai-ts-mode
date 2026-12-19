@@ -31,7 +31,8 @@
 
 (defun jai-ts-mode-call--compatible (actual expected)
   "Only discard known conflicts.  Preserve aliases and possible conversions."
-  (let ((numeric (rx bos (or "int" "float" "float32" "float64"
+  (let ((case-fold-search nil)
+        (numeric (rx bos (or "int" "float" "float32" "float64"
                              (seq (any "us") (or "8" "16" "32" "64"))) eos)))
     (or (not actual) (not expected) (equal actual expected)
         (not (or (member expected '("string" "bool")) (string-match-p numeric expected)))
@@ -62,14 +63,16 @@ Handle T, *T and []T results bound by $T, *$T and []$T parameters."
     (let* ((prefix (match-string 1 result))
            (name (match-string 2 result))
            (params (jai-ts-mode-entry-parameters entry))
-           (count (cl-count ?\[ prefix)))
-      (when (>= indices count)
+           (wrappers (replace-regexp-in-string (rx "[]") "a" prefix))
+           (remaining (substring wrappers (min (length wrappers) indices))))
+      (unless (string-match-p "a" remaining)
         (cl-loop for (key . value) in (jai-ts-mode-call--arguments call) for i from 0
                  for param = (jai-ts-mode-call--parameter params key i)
                  for type = (nth 3 param)
                  when (and type (member type (list (concat "$" name) (concat "*$" name)
                                                    (concat "[]$" name))))
-                 return (cons value (+ (- indices count) (cl-count ?\[ type))))))))
+                 return (cons value (+ (max 0 (- indices (length wrappers)))
+                                       (if (string-prefix-p "$" type) 0 1))))))))
 
 (provide 'jai-ts-mode-call)
 ;;; jai-ts-mode-call.el ends here

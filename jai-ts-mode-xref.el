@@ -13,7 +13,7 @@
 (require 'treesit)
 (require 'xref)
 
-(require 'jai-ts-mode-types)
+(require 'jai-ts-mode-references)
 
 (defvar-local jai-ts-mode-xref-fallback-backend nil
   "Optional xref backend for unresolved definitions and non-local references.
@@ -109,12 +109,14 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
           (xref-backend-definitions jai-ts-mode-xref-fallback-backend identifier)))))
 
 (cl-defmethod xref-backend-references ((_backend (eql jai-ts-mode)) identifier)
-  (cond
-   ((jai-ts-mode-xref-local-p identifier)
-    (mapcar #'jai-ts-mode-xref--item (cdr (jai-ts-mode-xref--local))))
-   (jai-ts-mode-xref-fallback-backend
-    (xref-backend-references jai-ts-mode-xref-fallback-backend identifier))
-   (t (cl-call-next-method))))
+  (let (matches)
+    (cond
+     ((jai-ts-mode-xref-local-p identifier)
+      (mapcar #'jai-ts-mode-xref--item (cdr (jai-ts-mode-xref--local))))
+     ((setq matches (jai-ts-mode-references identifier (jai-ts-mode-xref--node))) (cdr matches))
+     (jai-ts-mode-xref-fallback-backend
+      (xref-backend-references jai-ts-mode-xref-fallback-backend identifier))
+     (t (cl-call-next-method)))))
 
 (provide 'jai-ts-mode-xref)
 ;;; jai-ts-mode-xref.el ends here

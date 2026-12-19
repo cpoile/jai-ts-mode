@@ -1,0 +1,41 @@
+;;; jai-ts-mode-references-test.el --- Source-aware references -*- lexical-binding: t; -*-
+(require 'jai-ts-mode-index-test)
+(require 'jai-ts-mode-references)
+
+(ert-deftest jai-ts-mode-references-application ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"a.jai\"; #load \"b.jai\";\nrun :: () {}\nmain :: () { run(); }")
+        ("a.jai" . "f :: () { run(); } // run()\ng :: (run: int) { print(run); }")
+        ("b.jai" . "#scope_file run :: () {} h :: () { run(); }"))
+    (goto-char 1) (search-forward "run")
+    (let ((before (point)) (refs (xref-backend-references 'jai-ts-mode "run")))
+      (should (= before (point)))
+      (should (equal (mapcar (lambda (ref) (xref-file-location-line (xref-item-location ref))) refs)
+                     '(1 3))))
+    (with-current-buffer (find-file-noselect "a.jai") (erase-buffer) (insert "// run()"))
+    (should (length= (xref-backend-references 'jai-ts-mode "run") 1))))
+
+(ert-deftest jai-ts-mode-references-members ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "V :: struct { x: int; } W :: struct { x: int; }\nmain :: (v: V,w: W) { v.x; w.x; }"))
+    (goto-char 1) (search-forward "x:")
+    (backward-char)
+    (let ((refs (xref-backend-references 'jai-ts-mode "x")))
+      (should (length= refs 1))
+      (should (= 24 (xref-file-location-column (xref-item-location (car refs))))))))
+
+(ert-deftest jai-ts-mode-references-project ()
+  (jai-ts-mode-test-project
+      '(("modules/Lib.jai" . "run :: () {}")
+        ("app.jai" . "M :: #import \"Lib\"; main :: () { M.run(); }")
+        ("other.jai" . "run :: () {} other :: () { run(); }"))
+    (let ((jai-ts-mode-reference-scope 'project))
+      (goto-char 1)
+      (cl-letf (((symbol-function 'project-current) (lambda (&rest _) (cons 'transient root)))
+                ((symbol-function 'project-files) (lambda (&rest _) '("app.jai" "other.jai"))))
+        (let ((refs (xref-backend-references 'jai-ts-mode "run")))
+          (should (length= refs 1))
+          (should (equal "app.jai" (file-name-nondirectory
+                                    (xref-file-location-file (xref-item-location (car refs)))))))))))
+
+(provide 'jai-ts-mode-references-test)

@@ -174,13 +174,19 @@
          (jai-ts-mode-types--resolve (treesit-node-text (field node "type") t) nil locals indices))
         ("call_expression"
          (let* ((selected (select (field node "function")))
+                (evaluated (make-hash-table :test #'equal))
                 ;; Compare resolved declarations, since two files can use
                 ;; the same spelling for different private return types.
                 (types (delete-dups
                         (cl-loop for e in (jai-ts-mode-call-filter (car selected) node locals)
                                  for result = (nth (or slot 0) (jai-ts-mode-entry-returns e))
                                  for generic = (jai-ts-mode-call-generic e node result indices)
-                                 collect (if generic (recur (car generic) (cdr generic))
+                                 collect (if generic
+                                             (let* ((key (cons (treesit-node-start (car generic)) (cdr generic)))
+                                                    (cached (gethash key evaluated 'unknown)))
+                                               (if (eq cached 'unknown)
+                                                   (puthash key (recur (car generic) (cdr generic)) evaluated)
+                                                 cached))
                                            (jai-ts-mode-types--resolve
                                             result (jai-ts-mode-types--origin e (cdr selected))
                                             (jai-ts-mode-types--locals e) indices))))))
