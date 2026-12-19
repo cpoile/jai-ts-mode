@@ -9,6 +9,10 @@
          ("f :: (v: V) { using v; fou| }" ("found" "four"))
          ("f :: (using,only(found) v: *V) { { fou|; } }" ("found"))
          ("f :: (v: V) { { using,except(found) v; fou|; } }" ("four"))
+         ("f :: () { using,only(found) v: V; fou|; }" ("found"))
+         ("f :: () { using v := V.{}; fou|; }" ("found" "four"))
+         ("f :: () { using v: V; v.fou|; }" ("found" "four"))
+         ("f :: () { { using v := V.{}; } fou|; }" nil)
          ("f :: () { v := V.{}; using v; { v: W; fou|; } }" ("found" "four"))
          ("f :: (v: V) { fou|; using v; }" nil)
          ("f :: (v: V) { { using v; } fou|; }" nil)
@@ -22,6 +26,34 @@
       (delay-mode-hooks (jai-ts-mode))
       (ert-info (source)
         (should (equal (sort (jai-ts-mode-test-candidates) #'string<) expected))))))
+
+(ert-deftest jai-ts-mode-using-receivers ()
+  (pcase-dolist
+      (`(,source ,expected)
+       '(("f :: (using v: V) { child.|; }" ("good"))
+         ("f :: (v: V) { using v; run(1).|; }" ("good"))
+         ("f :: (using v: V) { state = .|; }" ("READY"))
+         ("f :: (using v: Box(Good)) { child.|; }" ("good"))
+         ("f :: (using v: V) { child: Bad; child.|; }" ("bad"))
+         ("f :: (using v: V, using w: V) { child.|; }" nil)
+         ("f :: () { using v := V.{}; child.|; }" ("good"))))
+    (with-temp-buffer
+      (insert "Good :: struct { good: int; } Bad :: struct { bad: int; }
+State :: enum { READY; } Box :: struct ($T: Type) { child: T; }
+child: Bad; run :: (count: int) -> Bad {} state: Bad;
+V :: struct { child: Good; run :: (count: int) -> Good {} state: State; } " source)
+      (delay-mode-hooks (jai-ts-mode))
+      (ert-info (source) (should (equal (jai-ts-mode-test-candidates) expected))))))
+
+(ert-deftest jai-ts-mode-using-named-argument ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "run :: (count: int) {}
+V :: struct { run :: (count: int) {} }
+f :: (using v: V) { run(count = 1); }"))
+    (search-forward "run(count")
+    (let ((defs (xref-backend-definitions 'jai-ts-mode "count")))
+      (should (length= defs 1))
+      (should (= 2 (xref-file-location-line (xref-item-location (car defs))))))))
 
 (ert-deftest jai-ts-mode-using-doc-and-xref ()
   (jai-ts-mode-test-project
@@ -48,7 +80,7 @@
   (jai-ts-mode-test-project
       '(("app.jai" . "#load \"other.jai\"; V :: struct { found: int; }\nfound :: 1;")
         ("other.jai" . "f :: (using v: V) { found; }\n\
-g :: (v: V) { using v; found;\n\
+g :: (v: V) { found; using v; found;\n\
     { found := 2; found; } }\n\
 h :: () { found; }"))
     (let ((jai-ts-mode-reference-scope 'application))

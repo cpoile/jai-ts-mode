@@ -30,21 +30,22 @@
   (let* ((jai-ts-mode-types--views (or jai-ts-mode-types--views
                                       (make-hash-table :test #'equal)))
          (member (treesit-node-child-by-field-name lhs "member"))
-         (base (when member
-                 (jai-ts-mode-types--expression
-                  (treesit-node-child-by-field-name lhs "object") locals 0 0)))
-         (entries
+         (selected
           (cond
            (member
-            (let ((name (treesit-node-text member t)))
-              (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) (car base))))
+            (let ((name (treesit-node-text member t))
+                  (base (jai-ts-mode-types--expression
+                         (treesit-node-child-by-field-name lhs "object") locals 0 0)))
+              (cons (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) (car base))
+                    (cdr base))))
            ((equal (treesit-node-type lhs) "identifier")
-            (jai-ts-mode-types--lookup (treesit-node-text lhs t) nil locals)))))
+            (jai-ts-mode-types--select (treesit-node-text lhs t) lhs locals))))
+         (entries (car selected)))
     (if-let* (((length= entries 1))
               (entry (jai-ts-mode-index-hydrate (car entries)))
               (type (jai-ts-mode-entry-type entry)))
         (jai-ts-mode-context--type type (jai-ts-mode-types--locals entry)
-                                   (jai-ts-mode-types--origin entry (cdr base)))
+                                   (jai-ts-mode-types--origin entry (cdr selected)))
       (jai-ts-mode-types--expression lhs locals 0 0))))
 
 (defun jai-ts-mode-context--signature (expr)

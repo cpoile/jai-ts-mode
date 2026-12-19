@@ -38,7 +38,7 @@
               (fn (treesit-node-child-by-field-name call "function"))
               (entries
                (pcase (treesit-node-type fn)
-                 ("identifier" (jai-ts-mode-types--lookup (treesit-node-text fn t) nil locals))
+                 ("identifier" (car (jai-ts-mode-types--select (treesit-node-text fn t) fn locals)))
                  ("member_expression"
                   (when-let* ((id (treesit-node-child-by-field-name fn "member")))
                     (jai-ts-mode-types-lookup (treesit-node-text id t) id))))))

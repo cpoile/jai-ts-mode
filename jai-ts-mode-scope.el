@@ -67,6 +67,9 @@ When ROOT is non-nil, use it to avoid parent walks on direct body locals."
       (pcase kind
         ((or "variable_declaration" "const_declaration" "procedure_declaration"
              "struct_declaration" "enum_declaration")
+         (when (and (equal kind "variable_declaration")
+                    (equal (treesit-node-type parent) "using_statement"))
+           (setq parent (treesit-node-parent parent)))
          (when (and owner (equal (treesit-node-type parent) "block")
                     (not (member (treesit-node-type (treesit-node-parent parent))
                                  '("struct_declaration" "enum_declaration"

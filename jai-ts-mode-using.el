@@ -8,8 +8,28 @@
 
 (defvar jai-ts-mode-using--query
   (treesit-query-compile
-   'jai '((parameter (using_prefix) name: (identifier) @source)
-          (using_statement (identifier) @source))))
+   'jai '((parameter (using_prefix)) @decl (using_statement) @decl)))
+
+(defvar jai-ts-mode-using--resolving nil
+  "Non-nil while resolving a receiver, to prevent recursive promotion.")
+
+(defvar jai-ts-mode-using--sources nil
+  "Procedure start to declarations, bound during one file's reference scan.")
+
+(defun jai-ts-mode-using--declarations (owner pos)
+  "Capture declarations before POS, or once per OWNER in a reference scan."
+  (let* ((start (treesit-node-start owner))
+         (cached (if jai-ts-mode-using--sources
+                     (gethash start jai-ts-mode-using--sources :missing)
+                   :missing)))
+    (if (not (eq cached :missing)) cached
+      (let* ((end (if jai-ts-mode-using--sources (treesit-node-end owner) pos))
+             (decls (when (save-excursion
+                            (goto-char end)
+                            (let ((case-fold-search nil)) (search-backward "using" start t)))
+                      (treesit-query-capture owner jai-ts-mode-using--query nil end t))))
+        (when jai-ts-mode-using--sources (puthash start decls jai-ts-mode-using--sources))
+        decls))))
 
 (defun jai-ts-mode-using--visible-p (decl body pos)
   "Check whether DECL introduces names at POS in procedure BODY."
@@ -24,39 +44,52 @@
                 (<= (treesit-node-start body) (treesit-node-start parent))
                 (< pos (treesit-node-end parent)))))))
 
+(defun jai-ts-mode-using--receiver (decl)
+  "Resolve a simple local receiver at DECL, before any later shadowing."
+  (let* ((jai-ts-mode-using--resolving t)
+         (var (jai-ts-mode-index-child decl "variable_declaration"))
+         (id (if var (treesit-node-child-by-field-name var "name")
+               (jai-ts-mode-index-child decl "identifier"))))
+    (when (and id (or (not var)
+                      (= 1 (cl-count-if #'jai-ts-mode-declaration-name-p
+                                        (treesit-node-children var t)))))
+      (if (and var (not (treesit-node-child-by-field-name var "type")))
+          (when-let* ((value (treesit-node-child-by-field-name var "value")))
+            (jai-ts-mode-types--expression
+             value (jai-ts-mode-visible-locals value (treesit-node-start value)) 0 0))
+        (let ((locals (jai-ts-mode-visible-locals id (treesit-node-end decl))))
+          (when (assoc (treesit-node-text id t) locals)
+            (jai-ts-mode-types--expression id locals 0 0)))))))
+
 (defun jai-ts-mode-using-members (node pos)
-  "Return a table of members promoted at POS in NODE's procedure.
-Resolve each local receiver in its own lexical scope.  A nil value
-masks a global of the same name when two promotions are ambiguous."
-  (when-let* ((owner (jai-ts-mode--runtime-owner node))
+  "Map promoted names at POS in NODE's procedure to (ENTRIES . NAMESPACE).
+An empty ENTRIES list masks a global when promotions are ambiguous."
+  (when-let* (((and node (not jai-ts-mode-using--resolving)))
+              (owner (jai-ts-mode--runtime-owner node))
               ((member (treesit-node-type owner) '("procedure_declaration" "procedure_literal")))
-              ((save-excursion
-                 (goto-char pos)
-                 (let ((case-fold-search nil))
-                   (search-backward "using" (treesit-node-start owner) t))))
+              (decls (jai-ts-mode-using--declarations owner pos))
               (body (jai-ts-mode-index-child owner "block"))
               ((<= (treesit-node-start body) pos)))
     (let ((table (make-hash-table :test #'equal)))
-      (dolist (id (treesit-query-capture owner jai-ts-mode-using--query nil pos t))
-        (when-let* ((decl (treesit-node-parent id))
-                    ((jai-ts-mode-using--visible-p decl body pos))
+      (dolist (decl decls)
+        (when-let* (((jai-ts-mode-using--visible-p decl body pos))
                     (filter (jai-ts-mode-index-using decl))
                     ((or (eq filter t) (member (car filter) '("only" "except"))))
-                    (locals (jai-ts-mode-visible-locals id (treesit-node-end decl)))
-                    ((assoc (treesit-node-text id t) locals))
-                    (members (car (jai-ts-mode-types--expression id locals 0 0))))
+                    (base (jai-ts-mode-using--receiver decl)))
           (maphash
            (lambda (name entries)
              (when (jai-ts-mode-index--allowed filter name)
                (puthash name
-                        (and (eq (gethash name table :absent) :absent)
-                             (or (not (cdr entries))
-                                 (seq-every-p (lambda (e) (equal (jai-ts-mode-entry-kind e)
-                                                                 "procedure_declaration"))
-                                              entries))
-                             entries)
+                        (if (or (gethash name table)
+                                (and (cdr entries)
+                                     (not (seq-every-p
+                                           (lambda (e) (equal (jai-ts-mode-entry-kind e)
+                                                              "procedure_declaration"))
+                                           entries))))
+                            '(nil)
+                          (cons entries (cdr base)))
                         table)))
-           (jai-ts-mode-index--table members))))
+           (jai-ts-mode-index--table (car base)))))
       (unless (zerop (hash-table-count table)) table))))
 
 (defun jai-ts-mode-using-view (view node pos)
@@ -64,9 +97,9 @@ masks a global of the same name when two promotions are ambiguous."
   (if-let* ((members (jai-ts-mode-using-members node pos)))
       (let ((overlay (copy-hash-table (if (hash-table-p view) view
                                         (jai-ts-mode-index--view-overlay view)))))
-        (maphash (lambda (name entries)
-                   (if (and (hash-table-p view) (null entries)) (remhash name overlay)
-                     (puthash name entries overlay)))
+        (maphash (lambda (name selected)
+                   (if (and (hash-table-p view) (null (car selected))) (remhash name overlay)
+                     (puthash name (car selected) overlay)))
                  members)
         (if (hash-table-p view) overlay
           (jai-ts-mode-index--make-view :base (jai-ts-mode-index--view-base view)

@@ -275,6 +275,18 @@ Bound the number of distinct branches even if every overload differs."
                (puthash key (jai-ts-mode-types--expression arg locals indices (1+ depth))
                         jai-ts-mode-types--arguments)))))))
 
+(require 'jai-ts-mode-using)
+
+(defun jai-ts-mode-types--select (name node locals &optional shared)
+  "Return (ENTRIES . NAMESPACE) for unqualified NAME at NODE.
+Lexical bindings precede promotions, then globals from SHARED or the index."
+  (if (assoc name locals)
+      (list (jai-ts-mode-types--lookup name nil locals))
+    (or (when-let* ((table (and node (jai-ts-mode-using-members node (treesit-node-start node)))))
+          (gethash name table))
+        (list (if shared (gethash name shared)
+                (jai-ts-mode-types--lookup name nil nil))))))
+
 (defun jai-ts-mode-types--expression (node locals indices depth &optional slot)
   "Return (MEMBERS . NAMESPACE) for NODE, bounding initializer recursion."
   (when (and node (< depth 24))
@@ -288,7 +300,7 @@ Bound the number of distinct branches even if every overload differs."
          (field (expr key) (treesit-node-child-by-field-name expr key))
          (select (expr)
            (if (equal (treesit-node-type expr) "identifier")
-               (cons (jai-ts-mode-types--lookup (treesit-node-text expr t) nil locals) nil)
+               (jai-ts-mode-types--select (treesit-node-text expr t) expr locals)
              (when (equal (treesit-node-type expr) "member_expression")
                (let* ((obj (recur (field expr "object") 0))
                       (name (treesit-node-text (field expr "member") t)))
@@ -386,8 +398,6 @@ Bound the number of distinct branches even if every overload differs."
       (setq node (treesit-node-parent node)))
     (jai-ts-mode-index--table (car (jai-ts-mode-types--expression receiver locals 0 0)))))
 
-(require 'jai-ts-mode-using)
-
 (defun jai-ts-mode-types-lookup (name node &optional shared)
   "Resolve NAME at NODE, using SHARED for global reference candidates."
   (if (and node (equal (treesit-node-field-name node) "member"))
@@ -395,11 +405,7 @@ Bound the number of distinct branches even if every overload differs."
              (locals (jai-ts-mode-visible-locals node (treesit-node-start node)))
              (members (car (jai-ts-mode-types--expression obj locals 0 0))))
         (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) members))
-    (let* ((table (and node (jai-ts-mode-using-members node (treesit-node-start node))))
-           (entries (if table (gethash name table :absent) :absent)))
-      (if (eq entries :absent)
-          (jai-ts-mode-index-get name (or shared (jai-ts-mode-index-view)))
-        entries))))
+    (car (jai-ts-mode-types--select name node nil shared))))
 
 (provide 'jai-ts-mode-types)
 ;;; jai-ts-mode-types.el ends here

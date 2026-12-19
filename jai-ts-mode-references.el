@@ -50,7 +50,10 @@ files reported by project.el.  Nil delegates non-local searches."
 
 (defun jai-ts-mode-references--matches (name targets)
   "Check complete identifier tokens against TARGETS, skipping shadowing locals."
-  (let ((case-fold-search nil) (jai-ts-mode-types--memo (make-hash-table :test #'equal)) results)
+  (let ((case-fold-search nil)
+        (jai-ts-mode-using--sources (make-hash-table :test #'eql))
+        (jai-ts-mode-types--memo (make-hash-table :test #'equal))
+        results)
     (goto-char (point-min))
     (while (search-forward name nil t)
       (let* ((pos (- (point) (length name)))
