@@ -16,6 +16,16 @@
                    (/ (* 1000 (- (float-time) start)) repeats) (- gcs-done gc)
                    (* 1000 (- gc-elapsed seconds))))))
 
+(defun jai-ts-mode-bench--find-call (prefix)
+  "Find PREFIX outside comments and strings at an identifier boundary."
+  (let ((case-fold-search nil)
+        (pattern (concat (when (memq (char-syntax (aref prefix 0)) '(?w ?_)) "\\_<")
+                         (regexp-quote prefix))))
+    (while (progn
+             (re-search-forward pattern)
+             (save-excursion (nth 8 (syntax-ppss (1- (point)))))))
+    (princ (format "Matched %s at line %d\n" prefix (line-number-at-pos)))))
+
 (defun jai-ts-mode-bench--run (file prefix)
   (let ((create-lockfiles nil) (enable-local-variables nil) (enable-local-eval nil))
     (unless (and (not (file-remote-p file)) (string-suffix-p "(" prefix))
@@ -30,25 +40,23 @@
         (setq buffer-file-name file default-directory (file-name-directory file))
         (jai-ts-mode)
         (goto-char (point-min))
-        (let ((case-fold-search nil)) (search-forward prefix))
+        (jai-ts-mode-bench--find-call prefix)
         (unless (eq kind 'eldoc) (backward-char))
         (let* ((name (save-excursion
                        (unless (eq kind 'eldoc)
                          (let ((end (point)))
                            (skip-syntax-backward "w_")
                            (buffer-substring-no-properties (point) end)))))
-               (stem (and name (substring name 0 (min 3 (length name)))))
                (full (point))
                (last (char-before))
                (fn (pcase kind
                      ('index (lambda () (let ((jai-ts-mode-index-typing t)) (jai-ts-mode-index-view))))
                      ('eldoc (lambda () (jai-ts-mode-eldoc #'ignore)))
-                     ('completion (lambda ()
-                                    (when-let* ((cap (jai-ts-mode-completion-at-point)))
-                                      (member name (all-completions
-                                                    (substring stem 0 (min (length stem)
-                                                                           (- (point) (car cap))))
-                                                    (nth 2 cap))))))
+                     ('completion
+                      (lambda ()
+                        (when-let* ((cap (jai-ts-mode-completion-at-point))
+                                    (typed (buffer-substring-no-properties (car cap) (point))))
+                          (member name (all-completions typed (nth 2 cap))))))
                      ('doc (lambda ()
                              (when-let* ((cap (jai-ts-mode-completion-at-point))
                                          (doc (plist-get (nthcdr 3 cap) :company-doc-buffer)))
@@ -108,7 +116,9 @@ MAX_SPEED_%d :: 100.0;
       (jai-ts-mode-bench--run (expand-file-name target) arg)
     (unless (string-match-p (rx bos (in "1-9") (* digit) eos) arg)
       (error "Expected a positive file count"))
-    (let ((root (file-name-as-directory (make-temp-file "jai-benchmark-" t))))
+    (let* ((root (file-name-as-directory (make-temp-file "jai-benchmark-" t)))
+           ;; Do not pull in an arbitrary installed SDK's Preload.jai.
+           (jai-ts-mode-jai-directory root))
       (unwind-protect
           (progn
             (jai-ts-mode-bench--generate root (string-to-number arg))
