@@ -89,6 +89,12 @@ library directives and arguments passed to parameterized modules."
                                    (jai-ts-mode-index--detect-directory))))
                (list (expand-file-name "modules" root)))))))
 
+(defvar jai-ts-mode-index--observed nil
+  "When building an application, record versions of imported files here.")
+
+(defun jai-ts-mode-index--readable-p (file)
+  (and (file-regular-p file) (file-readable-p file)))
+
 (defun jai-ts-mode-index-resolve (spec dir)
   "Resolve a source directive SPEC relative to DIR without running Jai."
   (pcase-let* ((`(,kind ,path) spec)
@@ -104,8 +110,12 @@ library directives and arguments passed to parameterized modules."
                   ('dir (list (expand-file-name "module.jai" base)))
                   (_ (list base)))))
     (seq-find (lambda (file)
-                (and (not (file-remote-p file))
-                     (file-regular-p file) (file-readable-p file)))
+                (unless (file-remote-p file)
+                  (or (jai-ts-mode-index--readable-p file)
+                      ;; A new local module can supersede a fallback.
+                      (when jai-ts-mode-index--observed
+                        (puthash file :missing jai-ts-mode-index--observed)
+                        nil))))
               files)))
 
 (defcustom jai-ts-mode-entry-file nil
@@ -299,9 +309,6 @@ Use an absolute local path for custom build layouts."
       (with-current-buffer buf (cons buf (buffer-chars-modified-tick)))
     (when-let* ((attrs (file-attributes file)))
       (list (file-attribute-modification-time attrs) (file-attribute-size attrs)))))
-
-(defvar jai-ts-mode-index--observed nil
-  "When building an application, record versions of imported files here.")
 
 (defun jai-ts-mode-index--file (file)
   "Prefer unsaved edits to disk.  Index unopened files without visiting them."
@@ -608,12 +615,15 @@ resolution context.  Ordinary private declarations stay in the overlay."
   (and (< (float-time) (jai-ts-mode-index--base-expires base))
        (cl-loop for file being the hash-keys of (jai-ts-mode-index--base-versions base)
                 using (hash-values previous)
-                for now = (jai-ts-mode-index--version file)
-                always (or (equal previous now)
-                           (and (bufferp (car now)) (not (bufferp (car previous)))
-                                (with-current-buffer (car now)
-                                  (and (not (buffer-modified-p))
-                                       (equal (visited-file-modtime) (car previous)))))))))
+                always
+                (if (eq previous :missing)
+                    (not (jai-ts-mode-index--readable-p file))
+                  (let ((now (jai-ts-mode-index--version file)))
+                    (or (equal previous now)
+                        (and (bufferp (car now)) (not (bufferp (car previous)))
+                             (with-current-buffer (car now)
+                               (and (not (buffer-modified-p))
+                                    (equal (visited-file-modtime) (car previous)))))))))))
 
 (defun jai-ts-mode-index--base-for-buffer (entries)
   "Reuse an application across buffers, never across explicit jumps."

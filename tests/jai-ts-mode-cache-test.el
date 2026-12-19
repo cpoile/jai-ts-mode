@@ -53,6 +53,23 @@
       (should-not (gethash "old" (jai-ts-mode-index-visible)))
       (should (gethash "new" (jai-ts-mode-index-visible))))))
 
+(ert-deftest jai-ts-mode-cache-new-module ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#import \"Lib\"; #import \"Other\";")
+        ("sdk/modules/Lib.jai" . "fallback :: 1;"))
+    (let ((jai-ts-mode-index-typing t))
+      (should (jai-ts-mode-index-get "fallback" (jai-ts-mode-index-view)))
+      (make-directory "modules")
+      (dolist (name '("Other" "Lib"))
+        (let ((buf (find-file-noselect (concat "modules/" name ".jai"))))
+          (unwind-protect
+              (progn
+                (with-current-buffer buf
+                  (insert name "_name :: 3;") (save-buffer))
+                (should (jai-ts-mode-index-get (concat name "_name") (jai-ts-mode-index-view))))
+            (kill-buffer buf))))
+      (should-not (jai-ts-mode-index-get "fallback" (jai-ts-mode-index-view))))))
+
 (ert-deftest jai-ts-mode-cache-anonymous-loads ()
   (jai-ts-mode-test-project
       '(("app.jai" . "") ("unit.jai" . "#load \"nested.jai\";") ("nested.jai" . "nested :: 3;"))
