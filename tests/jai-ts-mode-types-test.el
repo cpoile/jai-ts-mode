@@ -48,4 +48,28 @@ main :: (items: []V) { " expr "| }")
       (jai-ts-mode-eldoc (lambda (s) (setq doc s)))
       (should (equal doc "run :: (n: int)")))))
 
+(ert-deftest jai-ts-mode-types-origin ()
+  (dolist (expr '("M.make()." "M.obj." "M.Sub.T." "create()."))
+    (jai-ts-mode-test-project
+        `(("app.jai" . ,(concat "M :: #import \"Lib\"; #import \"Open\"; Sub :: #import \"Other\";
+T :: struct { wrong: int; } main :: () { " expr "| }"))
+          ("modules/Lib.jai" . "Sub :: #import \"Nested\"; make :: () -> Sub.T {} obj: Sub.T;")
+          ("modules/Nested.jai" . "T :: struct { first: int; }")
+          ("modules/Open.jai" . "T :: struct { first: int; } create :: () -> T {}")
+          ("modules/Other.jai" . "T :: struct { wrong: int; }"))
+      (ert-info (expr) (should (equal '("first") (jai-ts-mode-test-candidates)))))))
+
+(ert-deftest jai-ts-mode-types-lexical-initializer ()
+  (dolist (expr '("copy." "b.a."))
+    (with-temp-buffer
+      (insert "A :: struct { first: int; } B :: struct { using a: A; }
+main :: (a: A, b: B) { copy := a; { a: B; " expr "| } }")
+      (delay-mode-hooks (jai-ts-mode))
+      (should (equal '("first") (jai-ts-mode-test-candidates)))))
+  (with-temp-buffer
+    (insert "A :: struct { x: int; } B :: struct { y: int; }
+main :: () { foo :: () -> A {} foo :: (x:int) -> B {} foo().| }")
+    (delay-mode-hooks (jai-ts-mode))
+    (should-not (jai-ts-mode-test-candidates))))
+
 (provide 'jai-ts-mode-types-test)

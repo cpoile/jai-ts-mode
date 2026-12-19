@@ -450,7 +450,7 @@ Use an absolute local path for custom build layouts."
   "Return the imported table and shared declarations from other source files."
   (let ((jai-ts-mode-index--memo (make-hash-table :test #'equal))
         private shared imported preload others)
-    (pcase-dolist (`(,file . ,entries) (jai-ts-mode-index--application))
+    (pcase-dolist (`(,file . ,entries) (unless (consp namespace) (jai-ts-mode-index--application)))
       (dolist (e entries)
         (unless (eq (car (jai-ts-mode-entry-spec e)) 'load)
           (if (eq (jai-ts-mode-entry-scope e) 'file)
@@ -458,16 +458,19 @@ Use an absolute local path for custom build layouts."
             (unless (equal file buffer-file-name) (push e others))
             (push e shared)))))
     (let ((aliases (append private shared)))
-      (if namespace
-          (when-let* ((entry (seq-find (lambda (e) (equal namespace (jai-ts-mode-entry-name e)))
-                                       aliases))
-                      (target (jai-ts-mode-index-target entry)))
-            (setq imported (jai-ts-mode-index--exports target)))
+      (cond
+       ((consp namespace) (setq imported (jai-ts-mode-index--exports (cdr namespace))))
+       (namespace
+        (when-let* ((entry (seq-find (lambda (e) (equal namespace (jai-ts-mode-entry-name e)))
+                                     aliases))
+                    (target (jai-ts-mode-index-target entry)))
+          (setq imported (jai-ts-mode-index--exports target))))
+       (t
         (setq imported (jai-ts-mode-index--imports aliases aliases nil))
         (when-let* ((sdk (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))
                     (file (expand-file-name "modules/Preload.jai" sdk))
                     ((file-regular-p file)))
-          (setq preload (jai-ts-mode-index--exports file)))))
+          (setq preload (jai-ts-mode-index--exports file))))))
     (let ((table (jai-ts-mode-index--table preload)))
       (maphash (lambda (name values) (puthash name values table))
                (jai-ts-mode-index--table imported))
@@ -505,7 +508,7 @@ Use an absolute local path for custom build layouts."
                              (equal (jai-ts-mode-index--shadowing entries others)
                                     (jai-ts-mode-index--shadowing (nth 3 old) others))))
                        (or (< (float-time) (nth 1 old))
-                           (and (not noninteractive) (not (current-idle-time))
+                           (and (not namespace) (not noninteractive) (not (current-idle-time))
                                 (progn (jai-ts-mode-index-warm) t)))))
            (deps (if valid (nth 2 old) (jai-ts-mode-index--dependencies namespace)))
            (table (cond (namespace (car deps))

@@ -112,5 +112,14 @@
       (insert "} renamed :: () {")
       (should (gethash "renamed" (jai-ts-mode-index-visible))))))
 
+(ert-deftest jai-ts-mode-index-expired-module ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "Lib :: #import \"Stuff\";") ("modules/Stuff.jai" . "x :: 1;"))
+    (let ((jai-ts-mode-index-typing t) (noninteractive nil))
+      (should (gethash "x" (jai-ts-mode-index-visible "Lib")))
+      (write-region "new_name :: 1;" nil "modules/Stuff.jai" nil 'silent)
+      (setf (nth 1 (cdr (assoc "Lib" jai-ts-mode-index--snapshots))) 0)
+      (should (gethash "new_name" (jai-ts-mode-index-visible "Lib"))))))
+
 (provide 'jai-ts-mode-index-test)
 ;;; jai-ts-mode-index-test.el ends here

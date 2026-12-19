@@ -15,6 +15,8 @@
       (when (and block (equal (treesit-node-text id t) (jai-ts-mode-entry-name entry))
                  (equal (treesit-node-type decl) (jai-ts-mode-entry-kind entry)))
         (dolist (field (treesit-node-children block t))
+          (when (equal (treesit-node-type field) "using_statement")
+            (setq field (or (jai-ts-mode-index-child field "variable_declaration") field)))
           (dolist (name (treesit-node-children field t))
             (when (jai-ts-mode-declaration-name-p name)
               (push (jai-ts-mode-index--entry field name (jai-ts-mode-entry-file entry) 'member)
@@ -36,11 +38,28 @@
                        (jai-ts-mode-types--read-members entry)))))))
     (jai-ts-mode-entry-members entry)))
 
+(defun jai-ts-mode-local-overloads (scope name)
+  "Collect direct declarations of NAME in SCOPE, including overloads."
+  (cl-loop for decl in (treesit-node-children scope t)
+           for id = (treesit-node-child-by-field-name decl "name")
+           when (equal name (treesit-node-text id t))
+           collect (jai-ts-mode-index--entry decl id buffer-file-name 'local)))
+
+(defun jai-ts-mode-types--origin (entry namespace)
+  "Resolve type names relative to their declaring module."
+  (or namespace
+      (when-let* ((file (jai-ts-mode-entry-file entry))
+                  ((not (equal file buffer-file-name))))
+        (cons 'module file))))
+
 (defun jai-ts-mode-types--lookup (name namespace locals)
   "Resolve NAME without falling through a shadowing lexical binding."
   (if-let* ((binding (and (not namespace) (assoc name locals))))
       (when-let* ((id (cdr binding)))
-        (list (jai-ts-mode-index--entry (treesit-node-parent id) id buffer-file-name 'local)))
+        (let ((decl (treesit-node-parent id)))
+          (if (equal (treesit-node-type decl) "procedure_declaration")
+              (jai-ts-mode-local-overloads (treesit-node-parent decl) name)
+            (list (jai-ts-mode-index--entry decl id buffer-file-name 'local)))))
     (gethash name (jai-ts-mode-index-visible namespace))))
 
 (defun jai-ts-mode-types--resolve (type namespace locals indices)
@@ -52,9 +71,14 @@
                      (substring type (match-end 0)) "")))
     (when (string-match (rx bos (* "*") (optional (group (+ (any alnum "_"))) ".")
                             (group (+ (any alnum "_"))) eos) type)
-      (let* ((ns (or (match-string 1 type) namespace))
+      (let* ((alias (match-string 1 type))
              (name (match-string 2 type))
-             (entries (jai-ts-mode-types--lookup name ns locals)))
+             (ns (if (not alias) namespace
+                   (when-let* ((bindings (jai-ts-mode-types--lookup alias namespace locals))
+                               ((length= bindings 1))
+                               (file (jai-ts-mode-index-target (car bindings))))
+                     (cons 'module file))))
+             (entries (and (or (not alias) ns) (jai-ts-mode-types--lookup name ns locals))))
         (when (length= entries 1)
           (cons (jai-ts-mode-types--members (car entries)) ns))))))
 
@@ -80,25 +104,36 @@
          (jai-ts-mode-types--resolve (treesit-node-text (field node "type") t) nil locals indices))
         ("call_expression"
          (let* ((selected (select (field node "function")))
-                (types (delete-dups (mapcar #'jai-ts-mode-entry-result (car selected)))))
+                (types (delete-dups
+                        (mapcar (lambda (e) (cons (jai-ts-mode-entry-result e)
+                                                  (jai-ts-mode-types--origin e (cdr selected))))
+                                (car selected)))))
            (when (length= types 1)
-             (jai-ts-mode-types--resolve (car types) (cdr selected) locals indices))))
+             (jai-ts-mode-types--resolve (caar types) (cdar types)
+                                         (and (eq (jai-ts-mode-entry-scope (caar selected)) 'local)
+                                              locals) indices))))
         ((or "identifier" "member_expression")
          (pcase-let* ((`(,entries . ,ns) (select node))
                       (entry (and (length= entries 1) (car entries))))
            (when entry
              (cond
               ((and (equal (jai-ts-mode-entry-kind entry) "import") (zerop indices))
-               (let ((alias (jai-ts-mode-entry-name entry)))
-                 (cons (apply #'append (hash-table-values (jai-ts-mode-index-visible alias))) alias)))
+               (when-let* ((target (jai-ts-mode-index-target entry))
+                           (module (cons 'module target)))
+                 (cons (apply #'append (hash-table-values (jai-ts-mode-index-visible module))) module)))
               ((jai-ts-mode-entry-type entry)
-               (jai-ts-mode-types--resolve (jai-ts-mode-entry-type entry) ns locals indices))
+               (jai-ts-mode-types--resolve (jai-ts-mode-entry-type entry)
+                                           (jai-ts-mode-types--origin entry ns)
+                                           (and (eq (jai-ts-mode-entry-scope entry) 'local) locals)
+                                           indices))
               ((and (eq (jai-ts-mode-entry-scope entry) 'local)
                     (equal (jai-ts-mode-entry-kind entry) "variable_declaration"))
                (let ((value (field (treesit-node-parent (cdr (assoc (jai-ts-mode-entry-name entry) locals)))
                                    "value")))
                  (when (and value (< (treesit-node-start value) (treesit-node-start node)))
-                   (recur value))))
+                   (jai-ts-mode-types--expression
+                    value (jai-ts-mode-visible-locals value (treesit-node-start value))
+                    indices (1+ depth)))))
               ((zerop indices) (cons (jai-ts-mode-types--members entry) ns))))))))))
 
 (defun jai-ts-mode-types-at-dot (dot locals)

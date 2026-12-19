@@ -92,12 +92,7 @@ Use delimiter state even when an unfinished call parses as an ERROR."
          (parent (treesit-node-parent callee))
          (scope (cond (local (treesit-node-parent (treesit-node-parent local)))
                       ((equal (treesit-node-type parent) "ERROR") parent)))
-         (matches
-          (when scope
-            (cl-loop for decl in (treesit-node-children scope t)
-                     for id = (treesit-node-child-by-field-name decl "name")
-                     when (equal name (treesit-node-text id t))
-                     collect (jai-ts-mode-index--entry decl id buffer-file-name 'local)))))
+         (matches (and scope (jai-ts-mode-local-overloads scope name))))
     (seq-filter (lambda (e) (equal (jai-ts-mode-entry-kind e) "procedure_declaration"))
                 (if (or local matches) matches (jai-ts-mode-types-lookup name callee)))))
 
