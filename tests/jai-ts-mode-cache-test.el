@@ -175,8 +175,10 @@
     (should (= gc-cons-percentage 0.25))
     (let ((gc-cons-threshold 800000))
       (jai-ts-mode-index-with-gc
-        (should (= gc-cons-threshold 800000))
-        (should (= gc-cons-percentage 0.25))))
+        (should (= gc-cons-threshold 8388608))
+        (should (zerop gc-cons-percentage)))
+      (should (= gc-cons-threshold 800000))
+      (should (= gc-cons-percentage 0.25)))
     (let ((jai-ts-mode-index-gc-threshold nil))
       (jai-ts-mode-index-with-gc (should (= gc-cons-threshold 2147483648))))))
 

@@ -9,23 +9,25 @@
 (require 'jai-ts-mode-scope)
 (require 'jai-ts-mode-cache)
 
-(defcustom jai-ts-mode-index-gc-threshold (* 8 1024 1024)
-  "Allocation threshold in bytes during expensive Jai source indexing.
-Only lower a larger `gc-cons-threshold'.  With that override active,
-disable the percentage floor so a large Emacs heap cannot defeat it.
-Nil leaves both GC settings unchanged.  This is not a memory limit."
+(defcustom jai-ts-mode-index-gc-threshold (* 16 1024 1024)
+  "Temporary allocation threshold in bytes during source indexing.
+Use this threshold even if Emacs normally collects more frequently.
+Temporarily disable the percentage floor to bound allocation between
+collections on large heaps.  This is not a memory limit.
+Nil preserves both GC settings."
   :type '(choice (const :tag "Use Emacs settings" nil) (integer :tag "Bytes"))
   :group 'jai-ts)
 
 (defmacro jai-ts-mode-index-with-gc (&rest body)
-  "Run BODY under a temporary allocation threshold, without forcing GC."
+  "Run BODY with indexing GC settings, without forcing collection."
   (declare (indent 0) (debug t))
-  `(let* ((reduce-gc-threshold
-           (and (integerp jai-ts-mode-index-gc-threshold)
-                (< 0 jai-ts-mode-index-gc-threshold gc-cons-threshold)))
-          (gc-cons-threshold (if reduce-gc-threshold jai-ts-mode-index-gc-threshold gc-cons-threshold))
-          (gc-cons-percentage (if reduce-gc-threshold 0.0 gc-cons-percentage)))
-     ,@body))
+  (let ((threshold (make-symbol "threshold")))
+    `(let* ((,threshold (and (integerp jai-ts-mode-index-gc-threshold)
+                             (> jai-ts-mode-index-gc-threshold 0)
+                             jai-ts-mode-index-gc-threshold))
+            (gc-cons-threshold (or ,threshold gc-cons-threshold))
+            (gc-cons-percentage (if ,threshold 0.0 gc-cons-percentage)))
+       ,@body)))
 
 (defcustom jai-ts-mode-jai-directory nil
   "Jai installation directory containing modules/.

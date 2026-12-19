@@ -161,11 +161,16 @@ used snapshots are evicted first. A timer also drops unused snapshots after
 roughly 30–60 seconds. File declarations remain cached separately.
 
 Customize =jai-ts-mode-snapshot-limit= to adjust that budget. Zero disables
-retention of editing snapshots. During expensive indexing, the mode lowers
-larger GC thresholds to =jai-ts-mode-index-gc-threshold= (8 MiB by default)
-and temporarily disables the percentage floor in that case. This controls
-allocation between collections, not the total size of the index. Set it to
-=nil= to preserve your normal GC settings throughout.
+retention of editing snapshots. During indexing the mode temporarily sets
+the allocation threshold to =jai-ts-mode-index-gc-threshold= (16 MiB by
+default) and disables the percentage floor. This can raise or lower the
+normal threshold. It controls allocation between collections. Total index
+size depends on the project. Set it to =nil= to preserve your GC settings.
+
+Byte compilation substantially speeds up cold lookups. Package managers
+usually do this automatically. For a manual checkout, recompile after
+updates with =emacs -Q --batch -L . -f batch-byte-compile jai-ts-mode*.el=,
+then restart Emacs.
 
 ** Features & optional bindings
 - Defun, sexp, list, and sentence structural navigation via
