@@ -67,21 +67,30 @@
 
 (defun jai-ts-mode-call--binding (params name)
   "Find the parameter binding NAME and the depth of its type variable.
-Return :unresolved for unsupported bindings such as Box($T)."
+Use :type for explicit type arguments, :unresolved for forms like Box($T)."
   (let ((case-fold-search nil)
         (variable (rx "$" (* space) (literal name) (or eos (not (any alnum "_"))))))
     (cl-loop for param in params
              for type = (nth 3 param)
              if (and (equal (car param) name) (string-prefix-p "$" (nth 1 param)))
-             return (if (equal type "Type") (cons param 0) :unresolved)
+             return (if (equal type "Type") (cons param :type) :unresolved)
              else if (and type (string-match-p variable type))
              return (let ((pattern (jai-ts-mode-call--type-pattern type)))
                       (if (equal (car pattern) (concat "$" name))
                           (cons param (length (cdr pattern)))
                         :unresolved)))))
 
+(defun jai-ts-mode-call--type-argument (node)
+  "Return the type spelling at NODE, without evaluating it as a value."
+  (while (equal (treesit-node-type node) "parenthesized_expression")
+    (setq node (treesit-node-child node 0 t)))
+  (when (equal (treesit-node-type node) "directive_type")
+    (setq node (jai-ts-mode-index-child node "types")))
+  (treesit-node-text node t))
+
 (defun jai-ts-mode-call-generic (entry call result indices)
   "Map a polymorphic RESULT to (ARGUMENT . SUBSCRIPTS) at CALL.
+ARGUMENT is a type spelling for $T: Type, an expression node otherwise.
 Return nil for a concrete return and :unresolved for a type variable
 that cannot yield members.  Never look up such a variable as a global."
   (when-let* ((result)
@@ -95,7 +104,10 @@ that cannot yield members.  Never look up such a variable as a global."
                (not (string-match-p "a" wrappers consumed))
                (cl-loop for (key . value) in (jai-ts-mode-call--arguments call) for i from 0
                         when (and value (eq (car binding) (jai-ts-mode-call--parameter params key i)))
-                        return (cons value (+ (- indices consumed) (cdr binding)))))
+                        return (if (eq (cdr binding) :type)
+                                   (when-let* ((type (jai-ts-mode-call--type-argument value)))
+                                     (cons type (- indices consumed)))
+                                 (cons value (+ (- indices consumed) (cdr binding))))))
           :unresolved))))
 
 (provide 'jai-ts-mode-call)

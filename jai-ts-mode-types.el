@@ -127,18 +127,17 @@
       (while (and (> indices 0)
                   (string-match (rx bos (or (seq "[" (* (not (any "]"))) "]") "*")) type))
         (setq type (substring type (match-end 0)) indices (1- indices)))
-      (when (string-match (rx bos (* "*") (optional (group (+ (any alnum "_"))) ".")
-                              (group (+ (any alnum "_"))) eos) type)
-        (let* ((alias (match-string 1 type))
-               (name (match-string 2 type))
-               (ns (if (not alias) namespace
-                     (when-let* ((bindings (jai-ts-mode-types--lookup alias namespace locals))
-                                 ((length= bindings 1))
-                                 (file (jai-ts-mode-index-target (car bindings))))
-                       (cons 'module file))))
-               (entries (and (or (not alias) ns) (jai-ts-mode-types--lookup name ns locals))))
-          (when (length= entries 1)
-            (jai-ts-mode-types--aggregate (car entries) ns indices)))))))
+      (when (string-match (rx bos (* "*") (group (+ (any alnum "_"))
+                                                 (* "." (+ (any alnum "_")))) eos) type)
+        (let* ((names (split-string (match-string 1 type) "\\."))
+               (entries (jai-ts-mode-types--lookup (pop names) namespace locals))
+               file)
+          (while (and names (length= entries 1)
+                      (setq file (jai-ts-mode-index-target (car entries))))
+            (setq namespace (cons 'module file)
+                  entries (jai-ts-mode-types--lookup (pop names) namespace locals)))
+          (when (and (null names) (length= entries 1))
+            (jai-ts-mode-types--aggregate (car entries) namespace indices)))))))
 
 (defun jai-ts-mode-types--iterator (node locals)
   "Return the sequence of a named or implicit element binding at NODE."
@@ -159,6 +158,22 @@
                            (when-let* ((body (treesit-node-child-by-field-name n "body")))
                              (<= (treesit-node-start body) (treesit-node-start node))))))))))
       (and loop (treesit-node-child-by-field-name loop "iterator")))))
+
+(defvar jai-ts-mode-types--arguments nil
+  "Results of generic argument inference shared by nested calls in one request.")
+
+(defun jai-ts-mode-types--argument (binding locals depth)
+  "Infer BINDING once per subscript count and remaining recursion depth.
+Bound the number of distinct branches even if every overload differs."
+  (let ((arg (car binding)) (indices (cdr binding)))
+    (if (stringp arg)
+        (jai-ts-mode-types--resolve arg nil locals indices)
+      (let* ((key (list (treesit-node-start arg) (treesit-node-end arg) indices depth))
+             (cached (gethash key jai-ts-mode-types--arguments 'unknown)))
+        (cond ((not (eq cached 'unknown)) cached)
+              ((< (hash-table-count jai-ts-mode-types--arguments) 128)
+               (puthash key (jai-ts-mode-types--expression arg locals indices (1+ depth))
+                        jai-ts-mode-types--arguments)))))))
 
 (defun jai-ts-mode-types--expression (node locals indices depth &optional slot)
   "Return (MEMBERS . NAMESPACE) for NODE, bounding initializer recursion."
@@ -187,30 +202,25 @@
            ("*" (recur (field node "operand") (max 0 (1- indices))))))
         ((and "member_expression" (guard (jai-ts-mode-index-child node "postfix_dereference")))
          (recur (field node "object") (1+ indices)))
-        ("array_type"
+        ((or "array_type" "pointer_type")
          (jai-ts-mode-types--resolve (treesit-node-text node t) nil locals indices))
         ((or "cast_expression" "struct_literal")
          (jai-ts-mode-types--resolve (treesit-node-text (field node "type") t) nil locals indices))
         ("call_expression"
          (let* ((selected (select (field node "function")))
-                (evaluated (make-hash-table :test #'equal))
+                (jai-ts-mode-types--arguments (or jai-ts-mode-types--arguments
+                                                  (make-hash-table :test #'equal)))
                 ;; Compare resolved declarations, since two files can use
                 ;; the same spelling for different private return types.
                 (types (delete-dups
-                        (cl-loop for e in (jai-ts-mode-index-hydrate-entries
-                                           (jai-ts-mode-call-filter (car selected) node locals))
+                        (cl-loop for e in (jai-ts-mode-call-filter (car selected) node locals)
                                  for result = (nth (or slot 0) (jai-ts-mode-entry-returns e))
                                  for generic = (jai-ts-mode-call-generic e node result indices)
                                  ;; A void overload cannot provide a receiver.
                                  when (jai-ts-mode-entry-result e)
                                  collect (cond
                                           ((eq generic :unresolved) nil)
-                                          (generic
-                                           (let* ((key (cons (treesit-node-start (car generic)) (cdr generic)))
-                                                  (cached (gethash key evaluated 'unknown)))
-                                             (if (eq cached 'unknown)
-                                                 (puthash key (recur (car generic) (cdr generic)) evaluated)
-                                               cached)))
+                                          (generic (jai-ts-mode-types--argument generic locals depth))
                                           (t
                                            (jai-ts-mode-types--resolve
                                             result (jai-ts-mode-types--origin e (cdr selected))
