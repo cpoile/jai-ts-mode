@@ -574,8 +574,11 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
         (setq imported (jai-ts-mode-index--imports aliases aliases nil))
         (when-let* ((sdk (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))
                     (file (expand-file-name "modules/Preload.jai" sdk))
-                    ((file-regular-p file)))
-          (setq preload (jai-ts-mode-index--exports file))))
+                    ((not (file-remote-p file))))
+          (cond ((jai-ts-mode-index--readable-p file)
+                 (setq preload (jai-ts-mode-index--exports file)))
+                (jai-ts-mode-index--observed
+                 (puthash file :missing jai-ts-mode-index--observed)))))
        ((consp namespace) (setq imported (jai-ts-mode-index--exports (cdr namespace))))
        (namespace
         (when-let* ((entry (seq-find (lambda (e) (equal namespace (jai-ts-mode-entry-name e)))
@@ -629,36 +632,47 @@ resolution context.  Ordinary private declarations stay in the overlay."
     (list (sort (mapcar #'car graph) #'string<)
           (when (or isolated (seq-intersection private using #'equal)) buffer-file-name)
           jai-ts-mode-jai-directory jai-ts-mode-module-path
-          (unless jai-ts-mode-jai-directory exec-path))))
+          (unless jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))))
+
+(defun jai-ts-mode-index--unchanged-p (file previous)
+  "Check FILE against PREVIOUS, including import search precedence."
+  (if (eq previous :missing)
+      (not (jai-ts-mode-index--readable-p file))
+    (let ((now (jai-ts-mode-index--version file)))
+      (and (file-readable-p file)
+           (or (equal previous now)
+               ;; A clean buffer opened after the original scan can still
+               ;; share declarations with its on-disk version.
+               (and (bufferp (car now)) (not (bufferp (car previous)))
+                    (with-current-buffer (car now)
+                      (and (not (buffer-modified-p))
+                           (equal (visited-file-modtime) (car previous))))))))))
 
 (defun jai-ts-mode-index--fresh-p (base)
-  "Allow a newly visited clean file to reuse its disk declarations in BASE."
+  "Check all recorded dependency versions and missing candidates in BASE."
   (and (< (float-time) (jai-ts-mode-index--base-expires base))
        (cl-loop for file being the hash-keys of (jai-ts-mode-index--base-versions base)
                 using (hash-values previous)
-                always
-                (if (eq previous :missing)
-                    (not (jai-ts-mode-index--readable-p file))
-                  (let ((now (jai-ts-mode-index--version file)))
-                    (or (equal previous now)
-                        (and (bufferp (car now)) (not (bufferp (car previous)))
-                             (with-current-buffer (car now)
-                               (and (not (buffer-modified-p))
-                                    (equal (visited-file-modtime) (car previous)))))))))))
+                always (jai-ts-mode-index--unchanged-p file previous))))
 
 (defun jai-ts-mode-index--base-for-buffer (entries)
-  "Reuse an application across buffers, never across explicit jumps."
+  "Rediscover the load graph and validate every dependency before reuse."
   (let* ((graph (if buffer-file-name (jai-ts-mode-index--application)
                   (jai-ts-mode-index--closure nil nil entries)))
          (key (and buffer-file-name (jai-ts-mode-index--application-key graph)))
          (old (and key (gethash key jai-ts-mode-index--applications))))
-    (if (and old (jai-ts-mode-index--fresh-p old))
+    (if (and old (jai-ts-mode-index--fresh-p old)
+             (or jai-ts-mode-index-typing
+                 (equal (mapcar #'car graph) (mapcar #'car (jai-ts-mode-index--base-sources old)))))
         (progn (cl-incf jai-ts-mode-index--application-hits) old)
       (cl-incf jai-ts-mode-index--application-misses)
       (let* ((jai-ts-mode-index--graph graph)
              (jai-ts-mode-index--observed (make-hash-table :test #'equal))
              (deps (jai-ts-mode-index--dependencies nil))
-             (public (append (seq-remove (lambda (e) (eq 'file (jai-ts-mode-entry-scope e))) entries)
+             ;; A typing overlay can retain moving positions across body edits.
+             ;; Publish only freshly scanned positions to other buffers.
+             (current (cdr (assoc buffer-file-name graph)))
+             (public (append (seq-remove (lambda (e) (eq 'file (jai-ts-mode-entry-scope e))) current)
                              (cdr deps)))
              (base (jai-ts-mode-index--make-base
                     :imports (car deps) :public (jai-ts-mode-index--table public)
@@ -757,8 +771,12 @@ resolution context.  Ordinary private declarations stay in the overlay."
   (if (file-remote-p (jai-ts-mode-index-directory)) (make-hash-table :test #'equal)
     (let* ((entries (if jai-ts-mode-index-typing (jai-ts-mode-index--current-source)
                       (jai-ts-mode-index--file buffer-file-name)))
-           (key (and jai-ts-mode-index-typing (jai-ts-mode-index--key)))
-           (old (and key (cdr (assoc namespace jai-ts-mode-index--snapshots))))
+           ;; Explicit lookups skip the typing shortcut.  Keep the validated
+           ;; base within the same LRU budget as completion and Eldoc.
+           (key (cond (jai-ts-mode-index-typing (jai-ts-mode-index--key))
+                      ((and buffer-file-name (not namespace) (not jai-ts-mode-index--graph))
+                       'navigation)))
+           (old (and jai-ts-mode-index-typing key (cdr (assoc namespace jai-ts-mode-index--snapshots))))
            (valid (and old (equal key (nth 0 old))
                        (or (eq entries (nth 3 old))
                            (not (and (eq (car-safe namespace) 'inside) (null (nth 1 namespace)))))
@@ -778,7 +796,7 @@ resolution context.  Ordinary private declarations stay in the overlay."
                         (key (jai-ts-mode-index--file-view deps entries))
                         (t (jai-ts-mode-index--overlay deps entries)))))
       (when key
-        (unless jai-ts-mode-cache--transient
+        (when (and jai-ts-mode-index-typing (not jai-ts-mode-cache--transient))
           (if valid (cl-incf jai-ts-mode-index--snapshot-hits)
             (cl-incf jai-ts-mode-index--snapshot-misses)))
         (jai-ts-mode-cache-store

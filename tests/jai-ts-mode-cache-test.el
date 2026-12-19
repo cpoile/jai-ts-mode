@@ -70,6 +70,24 @@
             (kill-buffer buf))))
       (should-not (jai-ts-mode-index-get "fallback" (jai-ts-mode-index-view))))))
 
+(ert-deftest jai-ts-mode-cache-jump-validates-disk ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#import \"Lib\";") ("sdk/modules/Lib.jai" . "original :: 1;"))
+    (let ((jai-ts-mode-index--application-hits 0))
+      (should (gethash "original" (jai-ts-mode-index-visible)))
+      (should (gethash "original" (jai-ts-mode-index-visible)))
+      (should (= 1 jai-ts-mode-index--application-hits))
+      (write-region "replacement :: 2;" nil "sdk/modules/Lib.jai" nil 'silent)
+      (should (gethash "replacement" (jai-ts-mode-index-visible)))
+      (make-directory "modules")
+      (write-region "local :: 3;" nil "modules/Lib.jai" nil 'silent)
+      (should (gethash "local" (jai-ts-mode-index-visible)))
+      (should-not (gethash "replacement" (jai-ts-mode-index-visible)))
+      (write-region "builtin :: 4;" nil "sdk/modules/Preload.jai" nil 'silent)
+      (should (gethash "builtin" (jai-ts-mode-index-visible)))
+      (delete-file "modules/Lib.jai")
+      (should (gethash "replacement" (jai-ts-mode-index-visible))))))
+
 (ert-deftest jai-ts-mode-cache-anonymous-loads ()
   (jai-ts-mode-test-project
       '(("app.jai" . "") ("unit.jai" . "#load \"nested.jai\";") ("nested.jai" . "nested :: 3;"))
