@@ -1,0 +1,137 @@
+;;; jai-ts-mode-scope.el --- Lexical scope in Jai -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: MIT
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'treesit)
+
+(defun jai-ts-mode-declaration-name-p (node)
+  "Return non-nil when NODE introduces a name in Jai."
+  (when (equal (treesit-node-type node) "identifier")
+    (let ((parent (treesit-node-parent node)))
+      (pcase (treesit-node-type parent)
+        ((or "procedure_declaration" "struct_declaration" "enum_declaration"
+             "const_declaration" "variable_declaration" "parameter"
+             "named_return" "tagged_union_kind")
+         (equal (treesit-node-field-name node) "name"))
+        ((or "iterator_binding" "polymorphic_type") t)
+        ("expression_statement"
+         ;; Bare enum members parse as statements in the enum's block.
+         (let ((block (treesit-node-parent parent)))
+           (and (equal (treesit-node-type block) "block")
+                (member (treesit-node-type (treesit-node-parent block))
+                        '("enum_declaration" "enum_type")))))))))
+
+(defun jai-ts-mode--procedure (node)
+  "Return the nearest enclosing procedure boundary for NODE."
+  (treesit-parent-until node (rx bos (or "procedure_declaration" "procedure_literal") eos)))
+
+(defun jai-ts-mode--binding-root (node)
+  "Return the outermost procedure around NODE, including nested helpers."
+  (let ((root (jai-ts-mode--procedure node)) parent)
+    (while (and root (setq parent (jai-ts-mode--procedure root)))
+      (setq root parent))
+    root))
+
+(defun jai-ts-mode--binding (id)
+  "Return (NAME ID START END OWNER) for a lexical declaration.
+An absent OWNER means the name is also visible to nested procedures."
+  (when (jai-ts-mode-declaration-name-p id)
+    (let* ((decl (treesit-node-parent id))
+           (parent (treesit-node-parent decl))
+           (kind (treesit-node-type decl))
+           (name (treesit-node-text id t))
+           (owner (jai-ts-mode--procedure decl))
+           scope start)
+      (pcase kind
+        ((or "variable_declaration" "const_declaration" "procedure_declaration"
+             "struct_declaration" "enum_declaration")
+         (when (and owner (equal (treesit-node-type parent) "block")
+                    (not (member (treesit-node-type (treesit-node-parent parent))
+                                 '("struct_declaration" "enum_declaration"
+                                   "struct_type" "enum_type"))))
+           (setq scope parent)
+           ;; A variable initializer can refer to the outer binding.
+           (if (equal kind "variable_declaration")
+               (setq start (treesit-node-end decl))
+             (setq owner nil))))
+        ("iterator_binding"
+         (setq scope (treesit-node-child-by-field-name parent "body")))
+        ((or "parameter" "named_return" "polymorphic_type")
+         (when-let* ((signature (treesit-parent-until decl (rx bos "procedure" eos)))
+                     ((treesit-node-eq (treesit-node-parent signature) owner)))
+           (setq scope owner start (treesit-node-end decl)))))
+      (when scope
+        (list name id (or start (treesit-node-start scope)) (treesit-node-end scope) owner)))))
+
+(defun jai-ts-mode--bindings (root &optional name)
+  "Collect lexical bindings in ROOT, optionally restricted to NAME.
+Inner scopes take precedence.  Implicit iterators mask outer variables."
+  (let (bindings)
+    (dolist (id (treesit-query-capture
+                 root (if name `(((identifier) @id (:equal @id ,name)))
+                        '((identifier) @id)) nil nil t))
+      (when-let* ((binding (jai-ts-mode--binding id)))
+        (push binding bindings)))
+    (when (member name '(nil "it" "it_index"))
+      (dolist (loop (treesit-query-capture root '((for_statement) @loop) nil nil t))
+        (when-let* ((body (treesit-node-child-by-field-name loop "body"))
+                    (iterator (or (seq-find (lambda (child)
+                                              (equal (treesit-node-type child) "iterator_binding"))
+                                            (treesit-node-children loop t))
+                                  'implicit))
+                    (count (if (eq iterator 'implicit) 0
+                             (treesit-node-child-count iterator t))))
+          (dolist (implicit (pcase count (0 '("it" "it_index")) (1 '("it_index"))))
+            (push (list implicit nil (treesit-node-start body) (treesit-node-end body)
+                        (jai-ts-mode--procedure loop)) bindings)))))
+    (cl-stable-sort bindings #'> :key (lambda (b) (nth 2 b)))))
+
+(defun jai-ts-mode--visible-binding-p (binding pos owner)
+  (and (<= (nth 2 binding) pos) (< pos (nth 3 binding))
+       (or (not (nth 4 binding)) (treesit-node-eq (nth 4 binding) owner))))
+
+(defun jai-ts-mode-visible-locals (node pos)
+  "Return an alist of names and declaration nodes visible at POS near NODE."
+  (when-let* ((root (jai-ts-mode--binding-root node)))
+    (let ((owner (jai-ts-mode--procedure node)) result)
+      (dolist (binding (jai-ts-mode--bindings root))
+        (when (and (jai-ts-mode--visible-binding-p binding pos owner)
+                   (not (assoc (car binding) result)))
+          (push (cons (car binding) (cadr binding)) result)))
+      result)))
+
+(defun jai-ts-mode-local-occurrences (node)
+  "Return (DECLARATION . USES) for a lexical name at NODE, or nil."
+  (when-let* (((equal (treesit-node-type node) "identifier"))
+              (root (jai-ts-mode--binding-root node))
+              (name (treesit-node-text node t))
+              (bindings (jai-ts-mode--bindings root name)))
+    (let ((groups (make-hash-table :test #'eql)) target)
+      (dolist (id (treesit-query-capture
+                   root `(((identifier) @id (:equal @id ,name))) nil nil t))
+        (let* ((pos (treesit-node-start id))
+               (owner (jai-ts-mode--procedure id))
+               (declaration (jai-ts-mode-declaration-name-p id))
+               (binding
+                (seq-find
+                 (lambda (b)
+                   (and (equal name (car b))
+                        (if declaration
+                            (and (cadr b) (treesit-node-eq id (cadr b)))
+                          (jai-ts-mode--visible-binding-p b pos owner))))
+                 bindings)))
+          (when (and (cadr binding)
+                     (not (equal (treesit-node-field-name id) "member"))
+                     (not (and (equal (treesit-node-type (treesit-node-parent id))
+                                      "field_initializer")
+                               (equal (treesit-node-field-name id) "name"))))
+            (let ((key (treesit-node-start (cadr binding))))
+              (unless declaration (push id (gethash key groups)))
+              (when (treesit-node-eq id node) (setq target (cadr binding)))))))
+      (when target
+        (cons target (nreverse (gethash (treesit-node-start target) groups)))))))
+
+(provide 'jai-ts-mode-scope)
+;;; jai-ts-mode-scope.el ends here

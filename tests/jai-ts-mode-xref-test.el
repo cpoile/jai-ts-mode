@@ -284,5 +284,21 @@ Occurrences omitted from all groups must not resolve to a local."
           (should (= (point) (car uses)))
           (should (equal bounds (cons (point-min) (point-max)))))))))
 
+(ert-deftest jai-ts-mode-xref-block-types-and-siblings ()
+  (dolist (kind '("struct { x: int; }" "enum { A; B; }"))
+    (jai-ts-mode-test--binding-groups
+     (format "T :: struct {} f :: () { T :: %s t: T; }" kind)
+     "T" '((2 3))))
+  (jai-ts-mode-test--binding-groups
+   "f :: () { h :: () {} g :: () { h(); } h(); }" "h" '((1 2 3)))
+  (jai-ts-mode-test--binding-groups
+   "f :: () { h :: () { h :: () { h(); } h(); } h(); }" "h" '((1 5) (2 3 4))))
+
+(ert-deftest jai-ts-mode-xref-implicit-iterators-mask-outer-names ()
+  (dolist (name '("it" "it_index"))
+    (jai-ts-mode-test--binding-groups
+     (format "f :: () { %s := 1; for xs { use(%s); } use(%s); }" name name name)
+     name '((1 3)))))
+
 (provide 'jai-ts-mode-xref-test)
 ;;; jai-ts-mode-xref-test.el ends here
