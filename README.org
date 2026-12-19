@@ -1,6 +1,6 @@
 * jai-ts-mode
 A tree-sitter major mode for Emacs >= 29.1 providing syntax highlighting,
-indentation, Imenu, and structural navigation for Jai.
+indentation, Imenu, structural navigation, and xref for Jai.
 
 #+ATTR_HTML: :clear right
 [[images/example-highlighting.png]]
@@ -46,10 +46,52 @@ With =use-package=:
   :mode "\\.jai\\'")
 #+end_src
 
-Or manually:
+For a manual installation, keep =jai-ts-mode.el= and =jai-ts-mode-xref.el=
+together in the same directory and add it to the load path.
+
 #+begin_src elisp
-(load-file "/path/to/jai-ts-mode.el")
+(add-to-list 'load-path "/path/to/jai-ts-mode")
+(require 'jai-ts-mode)
 #+end_src
+
+** Definitions and references
+Use the standard Emacs xref commands.  No compiler or language server is
+needed for parsing or navigation.
+
+- =M-.= (=xref-find-definitions=) finds a local binding or a file-scope
+  definition.  On a literal =#load=, =#import=, =#import,file= or
+  =#import,dir= path it opens the source file or directory's =module.jai=.
+  On a qualified name such as =Math.Vector3= it follows the namespace
+  import and nested loads.  Multiple definitions appear as xref candidates.
+- =M-?= (=xref-find-references=) finds uses of a local binding in its
+  procedure, respecting nested scopes and shadowing.  Other names use
+  Emacs's default project reference search.
+- =M-,= (=xref-go-back=) returns to the previous location.
+
+For a module named =Foo= the backend looks for =Foo.jai= or
+=Foo/module.jai= in these locations, in order:
+
+1. Directories in =jai-ts-mode-module-path=.  Relative entries are
+   resolved from the importing source file's directory.
+2. A =modules= directory next to the source file, then in its ancestors.
+3. The =modules= directory under =jai-ts-mode-jai-directory=.  When unset,
+   the mode looks for =jai=, =jai-macos= or =jai-linux= on the executable
+   search path and follows symlinks to the installation.
+
+The resolver reads local source files and uses unsaved edits in visiting
+buffers.  It does not evaluate metaprograms, conditional compilation,
+or overload selection.  Set extra paths explicitly for custom builds.
+
+#+begin_src elisp
+(setq jai-ts-mode-jai-directory "/path/to/jai"
+      jai-ts-mode-module-path '("/path/to/additional/modules"))
+#+end_src
+
+The mode adds a buffer-local backend and leaves keybindings unchanged.
+A backend installed ahead of it takes priority.  Set =jai-ts-mode-enable-xref=
+to =nil= before entering the mode to disable it.  To delegate unresolved
+definitions and non-local references, set =jai-ts-mode-xref-fallback-backend=
+to another xref backend symbol in a mode hook.
 
 ** Features & optional bindings
 - Defun, sexp, list, and sentence structural navigation via
@@ -83,5 +125,5 @@ For sticky function headers with [[https://github.com/alphapapa/topsy.el][topsy.
 ** Testing
 Run the ERT suite with the compiled parser installed:
 #+begin_src sh
-emacs -Q --batch -L . -l tests/jai-ts-mode-test.el -f ert-run-tests-batch-and-exit
+emacs -Q --batch -L . -l tests/jai-ts-mode-test.el -l tests/jai-ts-mode-xref-test.el -f ert-run-tests-batch-and-exit
 #+end_src

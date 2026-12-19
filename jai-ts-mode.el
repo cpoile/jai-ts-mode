@@ -5,7 +5,7 @@
 ;; URL: https://github.com/cpoile/jai-ts-mode
 ;; Keywords: jai languages tree-sitter
 ;; Version: 0.1.0
-;; Package-Requires : ((emacs "29.1"))
+;; Package-Requires: ((emacs "29.1"))
 
 ;;; License:
 
@@ -52,6 +52,18 @@
   "Major mode for editing jai files."
   :prefix "jai-ts-"
   :group 'languages)
+
+(defcustom jai-ts-mode-enable-xref t
+  "Whether to install the built-in xref backend in new Jai buffers."
+  :type 'boolean
+  :group 'jai-ts)
+
+(declare-function jai-ts-mode-xref-backend "jai-ts-mode-xref" ())
+;; Also support loading the checkout directly with `load-file'.
+(let ((load-path (if load-file-name
+                     (cons (file-name-directory load-file-name) load-path)
+                   load-path)))
+  (require 'jai-ts-mode-xref))
 
 (defcustom jai-ts-mode-hook nil
   "Hook run after entering `jai-ts-mode`."
@@ -550,6 +562,8 @@ argument labels, globals and unresolved names to other backends."
                                       eos)))))))
 
     (treesit-major-mode-setup)
+    (when jai-ts-mode-enable-xref
+      (add-hook 'xref-backend-functions #'jai-ts-mode-xref-backend nil t))
     (add-hook 'jit-lock-after-change-extend-region-functions
               #'jai-ts-mode--extend-font-lock-region-for-static-if nil t)))
 
