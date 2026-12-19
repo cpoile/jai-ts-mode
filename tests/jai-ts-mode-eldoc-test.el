@@ -15,7 +15,7 @@
       result)))
 
 (ert-deftest jai-ts-mode-eldoc-nested-and-named ()
-  (dolist (call '("g(1,2), |3" "\"a,b\", |3" ".{a=1,b=2}, |" "b = |1"))
+  (dolist (call '("g(1,2), |3" "\"a,b\", |3" ".{a=1,b=2}, |" "b = |1" "/* a */ b = |1" "#string END\na,b,c\nEND\n, |2"))
     (let ((text (jai-ts-mode-test-eldoc
                  (concat "// Add values.\nf :: (a: int, b := 2) -> int { return a; }\n"
                          "main :: () { f(" call "); }"))))
@@ -43,5 +43,13 @@
     (let (text)
       (jai-ts-mode-eldoc (lambda (s) (setq text s)))
       (should (equal text "run :: (n: int)")))))
+
+(ert-deftest jai-ts-mode-eldoc-local-overloads ()
+  (dolist (ending '("); }" ""))
+    (let ((text (jai-ts-mode-test-eldoc
+                 (concat "f :: (wrong: int) {} main :: () { f :: (x: int) {} f :: (y: float) {} f(|" ending))))
+      (should (string-match-p "x: int" text))
+      (should (string-match-p "y: float" text))
+      (should-not (string-match-p "wrong" text)))))
 
 (provide 'jai-ts-mode-eldoc-test)

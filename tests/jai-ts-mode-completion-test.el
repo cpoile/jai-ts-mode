@@ -12,8 +12,8 @@
     (should (= before (point)))
     (when result
       (pcase-let ((`(,beg ,end ,table . ,_) result))
-        (should (= before end))
-        (all-completions (buffer-substring-no-properties beg end) table)))))
+        (should (<= before end))
+        (all-completions (buffer-substring-no-properties beg before) table)))))
 
 (ert-deftest jai-ts-mode-completion-lexical ()
   (with-temp-buffer
@@ -34,11 +34,12 @@
 (ert-deftest jai-ts-mode-completion-paths ()
   (pcase-dolist (`(,source ,want)
                  '(("#import \"Li|" "Lib") ("#import \"Ex|\";" "Extra")
+                   ("#import \"Net/Li|" "Lib")
                    ("#import,dir \"src/s|" "sub/") ("#load \"src/a|" "a.jai")
                    ("#import,file \"src/a|\";" "a.jai")))
     (jai-ts-mode-test-project
         `(("app.jai" . ,source) ("src/a.jai" . "") ("src/sub/module.jai" . "")
-          ("modules/Lib.jai" . "") ("sdk/modules/Extra/module.jai" . ""))
+          ("modules/Net/Lib.jai" . "") ("modules/Lib.jai" . "") ("sdk/modules/Extra/module.jai" . ""))
       (should (member want (jai-ts-mode-test-candidates))))))
 
 (ert-deftest jai-ts-mode-completion-excludes-text ()
@@ -54,5 +55,23 @@
       (delay-mode-hooks (jai-ts-mode))
       (should-not (memq #'jai-ts-mode-completion-at-point completion-at-point-functions))
       (should-not (memq #'jai-ts-mode-eldoc eldoc-documentation-functions)))))
+
+(ert-deftest jai-ts-mode-completion-recovery ()
+  (dolist (src '("f :: (foo: int) { fo|" "foo :: 1; s :: #string END\n\"\nEND\n; fo|"))
+    (with-temp-buffer
+      (insert src) (delay-mode-hooks (jai-ts-mode))
+      (should (member "foo" (jai-ts-mode-test-candidates)))))
+  (with-temp-buffer
+    (insert "foo :: 1; s :: #string END\nfo|\nEND\n;")
+    (delay-mode-hooks (jai-ts-mode))
+    (should-not (jai-ts-mode-test-candidates))))
+
+(ert-deftest jai-ts-mode-completion-mid-symbol ()
+  (jai-ts-mode-test-project '(("app.jai" . "foo :: 1; fo|o; #load \"fo|o.jai\";") ("foo.jai" . ""))
+    (dotimes (_ 2)
+      (search-forward "|") (delete-char -1)
+      (let ((result (jai-ts-mode-completion-at-point)))
+        (should (equal (buffer-substring (car result) (cadr result))
+                       (if (= _ 0) "foo" "foo.jai")))))))
 
 (provide 'jai-ts-mode-completion-test)

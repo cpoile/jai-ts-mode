@@ -103,13 +103,27 @@ Inner scopes take precedence.  Implicit iterators mask outer variables."
 
 (defun jai-ts-mode-visible-locals (node pos)
   "Return an alist of names and declaration nodes visible at POS near NODE."
-  (when-let* ((root (jai-ts-mode--binding-root node)))
+  (if-let* ((root (jai-ts-mode--binding-root node)))
     (let ((owner (jai-ts-mode--runtime-owner node)) result)
       (dolist (binding (jai-ts-mode--bindings root))
         (when (and (jai-ts-mode--visible-binding-p binding pos owner)
                    (not (assoc (car binding) result)))
           (push (cons (car binding) (cadr binding)) result)))
-      result)))
+      result)
+    ;; A missing closing brace can flatten the entire body into ERROR.
+    (when-let* ((err (treesit-parent-until node "\\`ERROR\\'" t)))
+      (let (locals)
+        (dolist (child (treesit-node-children err t))
+          (when (<= (treesit-node-end child) pos)
+            (pcase (treesit-node-type child)
+              ("procedure"
+               (setq locals nil)
+               (dolist (param (treesit-query-capture child '((parameter name: (identifier) @id)) nil nil t))
+                 (push (cons (treesit-node-text param t) param) locals)))
+              ((or "variable_declaration" "const_declaration")
+               (when-let* ((id (treesit-node-child-by-field-name child "name")))
+                 (push (cons (treesit-node-text id t) id) locals))))))
+        locals))))
 
 (defun jai-ts-mode-local-occurrences (node)
   "Return (DECLARATION . USES) for a lexical name at NODE, or nil."

@@ -16,7 +16,9 @@
              collect (file-name-base path)
              else when (and (file-directory-p path)
                             (file-regular-p (expand-file-name "module.jai" path)))
-             collect (file-name-nondirectory path))))
+             collect (file-name-nondirectory path)
+             else when (file-directory-p path)
+             collect (concat (file-name-nondirectory path) "/"))))
 
 (defun jai-ts-mode-completion--path (quote end)
   "Complete literal import and load paths, including incomplete strings."
@@ -37,9 +39,11 @@
                  (directory (equal directive "import,dir"))
                  (items
                   (cond
-                   ((and module (string-empty-p subdir))
+                   (module
                     (delete-dups
-                     (cl-mapcan #'jai-ts-mode-completion--module-names
+                     (cl-mapcan (lambda (root)
+                                  (jai-ts-mode-completion--module-names
+                                   (expand-file-name subdir root)))
                                 (jai-ts-mode-index-module-dirs dir))))
                    ((and (or directory (member directive '("load" "import,file")))
                          (not (file-remote-p base)) (file-accessible-directory-p base))
@@ -49,7 +53,8 @@
                                       (and (not directory) (string-suffix-p ".jai" name)))
                              collect name)))))
             (when items
-              (list (+ 1 quote (length subdir)) end items :exclusive 'no
+              (list (+ 1 quote (length subdir))
+                    (save-excursion (goto-char end) (skip-chars-forward "^/\"\n") (point)) items :exclusive 'no
                     :annotation-function (lambda (_) (if module "  module" "  path"))))))))))
 
 (defun jai-ts-mode-completion--annotation (entry)
@@ -73,10 +78,11 @@
                         (progn (goto-char (1- start))
                                (let ((last (point)))
                                  (skip-syntax-backward "w_")
-                                 (buffer-substring-no-properties (point) last)))))
+                                 (unless (eq (char-before) ?.)
+                                   (buffer-substring-no-properties (point) last))))))
          (table (cond
                  ((not member) (jai-ts-mode-index-visible))
-                 ((and (not (string-empty-p receiver)) (not (assoc receiver locals)))
+                 ((and receiver (not (string-empty-p receiver)) (not (assoc receiver locals)))
                   (jai-ts-mode-index-visible receiver))))
          (annotations (make-hash-table :test #'equal)))
     (when table
@@ -96,13 +102,17 @@
     (save-excursion
       (save-restriction
         (widen)
-        (let ((state (syntax-ppss)) (end (point)))
+        (let* ((state (syntax-ppss)) (end (point))
+               (node (treesit-node-at (max (point-min) (1- end)) 'jai))
+               (kind (treesit-node-type node)))
           (cond
-           ((nth 4 state) nil)
-           ((nth 3 state) (jai-ts-mode-completion--path (nth 8 state) end))
+           ((or (member kind '("heredoc_body" "line_comment" "comment"))
+                (and (equal kind "block_comment") (< end (treesit-node-end node)))) nil)
+           ((and (nth 3 state) (not (equal kind "identifier"))) (jai-ts-mode-completion--path (nth 8 state) end))
            (t (skip-syntax-backward "w_")
               (when (or (< (point) end) (eq (char-before) ?.))
-                (jai-ts-mode-completion--symbols (point) end)))))))))
+                (jai-ts-mode-completion--symbols
+                 (point) (save-excursion (goto-char end) (skip-syntax-forward "w_") (point)))))))))))
 
 (provide 'jai-ts-mode-completion)
 ;;; jai-ts-mode-completion.el ends here

@@ -9,7 +9,7 @@
   "Offer call signatures through Eldoc in new Jai buffers."
   :type 'boolean :group 'jai-ts)
 
-(defun jai-ts-mode-eldoc--call ()
+(defun jai-ts-mode-eldoc--fallback ()
   "Find the nearest enclosing call and its current argument.
 Use delimiter state even when an unfinished call parses as an ERROR."
   (let* ((end (point)) (state (syntax-ppss)) (opens (reverse (nth 9 state))))
@@ -32,11 +32,41 @@ Use delimiter state even when an unfinished call parses as an ERROR."
                         (when (and (eq (nth 1 s) open) (not (nth 8 s)))
                           (setq index (1+ index) start (point)))))
                     (goto-char start)
-                    (skip-chars-forward " \t\n")
+                    (forward-comment (point-max))
                     (throw 'call
                            (list callee index
                                  (when (looking-at "\\(\\(?:\\sw\\|\\s_\\)+\\)\\s-*=\\(?:[^=]\\|\\'\\)")
                                    (match-string-no-properties 1))))))))))))))
+
+(defun jai-ts-mode-eldoc--call ()
+  "Use direct argument separators so nested calls and long strings are opaque."
+  (let* ((pos (point))
+         (node (treesit-node-at (max (point-min) (1- pos)) 'jai))
+         (args (treesit-parent-until
+                node (lambda (n)
+                       (and (equal (treesit-node-type n) "assignment_parameters")
+                            (< (treesit-node-start n) pos)
+                            (or (< pos (treesit-node-end n))
+                                (treesit-node-check n 'has-error))
+                            (equal (treesit-node-type (treesit-node-parent n))
+                                   "call_expression"))) t)))
+    (unless (and (member (treesit-node-type node) '("line_comment" "block_comment" "comment"))
+                 (< pos (treesit-node-end node)))
+      (if (or (null args) (treesit-node-check args 'has-error))
+          (jai-ts-mode-eldoc--fallback)
+        (let* ((fn (treesit-node-child-by-field-name (treesit-node-parent args) "function"))
+               (callee (if (equal (treesit-node-type fn) "member_expression")
+                           (treesit-node-child-by-field-name fn "member") fn))
+               (index 0) named)
+          (dolist (child (treesit-node-children args))
+            (cond
+             ((and (equal (treesit-node-type child) ",") (<= (treesit-node-end child) pos))
+              (setq index (1+ index) named nil))
+             ((and (equal (treesit-node-type child) "field_initializer")
+                   (<= (treesit-node-start child) pos))
+              (setq named (treesit-node-text (treesit-node-child-by-field-name child "name") t)))))
+          (when (equal (treesit-node-type callee) "identifier")
+            (list callee index named)))))))
 
 (defun jai-ts-mode-eldoc--render (entry index named)
   "Format ENTRY, highlighting the argument selected by INDEX or NAMED."
@@ -55,12 +85,20 @@ Use delimiter state even when an unfinished call parses as an ERROR."
             ")" (when result (concat " -> " result)))))
 
 (defun jai-ts-mode-eldoc--entries (callee)
-  (if-let* ((local (car (jai-ts-mode-local-occurrences callee))))
-      (let ((decl (treesit-node-parent local)))
-        (when (equal (treesit-node-type decl) "procedure_declaration")
-          (list (jai-ts-mode-index--entry decl local buffer-file-name 'local))))
+  "Collect overloads in the nearest binding scope of CALLEE."
+  (let* ((name (treesit-node-text callee t))
+         (local (car (jai-ts-mode-local-occurrences callee)))
+         (parent (treesit-node-parent callee))
+         (scope (cond (local (treesit-node-parent (treesit-node-parent local)))
+                      ((equal (treesit-node-type parent) "ERROR") parent)))
+         (matches
+          (when scope
+            (cl-loop for decl in (treesit-node-children scope t)
+                     for id = (treesit-node-child-by-field-name decl "name")
+                     when (equal name (treesit-node-text id t))
+                     collect (jai-ts-mode-index--entry decl id buffer-file-name 'local)))))
     (seq-filter (lambda (e) (equal (jai-ts-mode-entry-kind e) "procedure_declaration"))
-                (jai-ts-mode-index-lookup (treesit-node-text callee t) callee))))
+                (if (or local matches) matches (jai-ts-mode-index-lookup name callee)))))
 
 (defun jai-ts-mode-eldoc (callback &rest _ignored)
   "Send the enclosing Jai call's signatures and documentation to CALLBACK."
