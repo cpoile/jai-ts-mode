@@ -34,6 +34,13 @@
       (should (equal '("A" "B" "Color") (mapcar #'jai-ts-mode-entry-name entries)))
       (should (equal '("First" "Second" "u8") (mapcar #'jai-ts-mode-entry-type entries))))))
 
+(ert-deftest jai-ts-mode-index-multiple-imports ()
+  (with-temp-buffer
+    (insert "A, B :: #import \"First\", #import \"Second\"; C, D :: A, #import \"Third\";")
+    (treesit-parser-create 'jai)
+    (should (equal '((module "First") (module "Second") nil (module "Third"))
+                   (mapcar #'jai-ts-mode-entry-spec (jai-ts-mode-index--scan nil))))))
+
 (ert-deftest jai-ts-mode-index-visibility-and-reverse-loads ()
   (jai-ts-mode-test-project
       '(("sub/child.jai" . "#scope_file; a :: 2;")
