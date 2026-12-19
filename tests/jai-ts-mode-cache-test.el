@@ -1,0 +1,40 @@
+;;; jai-ts-mode-cache-test.el --- Source cache tests -*- lexical-binding: t; -*-
+(require 'jai-ts-mode-index-test)
+
+(ert-deftest jai-ts-mode-cache-shared-application ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"unit.jai\"; #import \"Lib\"; #scope_file secret :: 1;")
+        ("unit.jai" . "shared :: 3; #scope_file local :: 2;")
+        ("modules/Lib.jai" . "external :: 4;"))
+    (let* ((jai-ts-mode-index-typing t)
+           (unit (find-file-noselect "unit.jai"))
+           (first (jai-ts-mode-index-view))
+           (second (with-current-buffer unit (jai-ts-mode-index-view))))
+      (should (eq (jai-ts-mode-index--view-base first) (jai-ts-mode-index--view-base second)))
+      (should-not (jai-ts-mode-index-get "local" first))
+      (should-not (jai-ts-mode-index-get "secret" second))
+      (should (jai-ts-mode-index-get "local" second))
+      (should (jai-ts-mode-index-get "secret" first))
+      (should (eq (jai-ts-mode-index-get "external" first)
+                  (jai-ts-mode-index-get "external" second)))
+      (with-current-buffer unit (goto-char 1) (insert "new :: 9;"))
+      (should (jai-ts-mode-index-get "new" (jai-ts-mode-index-view)))
+      (should-not (jai-ts-mode-index-get "new" first)))))
+
+(ert-deftest jai-ts-mode-cache-private-import-and-removal ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"unit.jai\"; #scope_file #import \"Lib\";")
+        ("unit.jai" . "shared :: 3;")
+        ("modules/Lib.jai" . "external :: 4;"))
+    (let* ((jai-ts-mode-index-typing t)
+           (unit (find-file-noselect "unit.jai")))
+      (should (gethash "external" (jai-ts-mode-index-visible)))
+      (with-current-buffer unit
+        (should-not (gethash "external" (jai-ts-mode-index-visible)))
+        (erase-buffer) (insert "new :: 1;")
+        (let ((view (jai-ts-mode-index-view)))
+          (should-not (jai-ts-mode-index-get "shared" view))
+          (should-not (member "shared" (jai-ts-mode-index-names view)))
+          (should (jai-ts-mode-index-get "new" view)))))))
+
+(provide 'jai-ts-mode-cache-test)

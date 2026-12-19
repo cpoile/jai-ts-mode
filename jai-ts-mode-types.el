@@ -64,7 +64,7 @@
           (if (equal (treesit-node-type decl) "procedure_declaration")
               (jai-ts-mode-local-overloads (treesit-node-parent decl) name)
             (list (jai-ts-mode-index--entry decl id buffer-file-name 'local)))))
-    (gethash name (jai-ts-mode-index-visible namespace))))
+    (jai-ts-mode-index-get name (jai-ts-mode-index-view namespace))))
 
 (defvar jai-ts-mode-types--path nil)
 
@@ -246,7 +246,7 @@
              (locals (jai-ts-mode-visible-locals node (treesit-node-start node)))
              (members (car (jai-ts-mode-types--expression obj locals 0 0))))
         (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) members))
-    (gethash name (jai-ts-mode-index-visible))))
+    (jai-ts-mode-index-get name (jai-ts-mode-index-view))))
 
 (provide 'jai-ts-mode-types)
 ;;; jai-ts-mode-types.el ends here

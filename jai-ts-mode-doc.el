@@ -44,7 +44,7 @@ Keep markers instead of parser nodes across edits to the completion prefix."
             (widen)
             (let* ((binding (assoc name positions))
                    (entries
-                    (if (not binding) (gethash name table)
+                    (if (not binding) (jai-ts-mode-index-get name table)
                       (when-let* ((pos (cdr binding)) ((< pos (point-max)))
                                   (id (treesit-node-at pos 'jai))
                                   ((equal name (treesit-node-text id t))))

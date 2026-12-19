@@ -75,11 +75,11 @@
          (locals (jai-ts-mode-visible-locals node start))
          (member (eq (char-before start) ?.))
          (table (if member (jai-ts-mode-types-at-dot (1- start) locals)
-                  (jai-ts-mode-index-visible)))
-         (names (when table (hash-table-keys table))))
+                  (jai-ts-mode-index-view)))
+         (names (when table (jai-ts-mode-index-names table))))
     (unless member
       (dolist (local locals)
-        (unless (gethash (car local) table) (push (car local) names))))
+        (unless (jai-ts-mode-index-get (car local) table) (push (car local) names))))
     (when names
       (list start end names :exclusive 'no
             :company-doc-buffer
@@ -87,7 +87,7 @@
             :annotation-function
             (lambda (s)
               (if (and (not member) (assoc s locals)) "  local"
-                (when-let* ((entry (car (gethash s table))))
+                (when-let* ((entry (car (jai-ts-mode-index-get s table))))
                   (jai-ts-mode-completion--annotation entry))))))))
 
 (defun jai-ts-mode-completion-at-point ()

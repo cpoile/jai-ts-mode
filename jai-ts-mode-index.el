@@ -474,15 +474,20 @@ Use an absolute local path for custom build layouts."
       (add-hook 'after-change-functions #'jai-ts-mode-index--changed nil t))
     jai-ts-mode-index--current))
 
+(defun jai-ts-mode-index--visiting (&optional modified-only)
+  "Return stable version keys for other buffers or all modified sources."
+  (sort (cl-loop for buf in (buffer-list)
+                 for file = (buffer-file-name buf)
+                 when (and file (string-suffix-p ".jai" file)
+                           (if modified-only (buffer-modified-p buf) (not (eq buf (current-buffer)))))
+                 collect (list file buf (buffer-chars-modified-tick buf)))
+        (lambda (a b) (string< (car a) (car b)))))
+
 (defun jai-ts-mode-index--key ()
   "Track imports, shadowing declarations and unsaved source edits."
   (list buffer-file-name default-directory jai-ts-mode-entry-file
         jai-ts-mode-jai-directory jai-ts-mode-module-path jai-ts-mode-index--fingerprint
-        (sort (cl-loop for buf in (buffer-list)
-                       for file = (buffer-file-name buf)
-                       when (and file (not (eq buf (current-buffer))) (string-suffix-p ".jai" file))
-                       collect (list file buf (buffer-chars-modified-tick buf)))
-              (lambda (a b) (string< (car a) (car b))))))
+        (jai-ts-mode-index--visiting)))
 
 (defun jai-ts-mode-index--dependencies (namespace)
   "Return the imported table and shared declarations from other source files."
@@ -534,16 +539,132 @@ Use an absolute local path for custom build layouts."
                (jai-ts-mode-index--table tier)))
     table))
 
+;; A shared application owns imported and module-level declarations.  Never
+;; mutate its tables when a file has private names or an edited declaration.
+(cl-defstruct (jai-ts-mode-index--base (:constructor jai-ts-mode-index--make-base))
+  imports public sources aliases expires)
+(cl-defstruct (jai-ts-mode-index--view (:constructor jai-ts-mode-index--make-view))
+  base overlay)
+
+(defvar jai-ts-mode-index--applications
+  (make-hash-table :test #'equal :weakness 'value)
+  "Application indexes retained only while a snapshot uses them.")
+
+(defun jai-ts-mode-index--application-key (graph)
+  "Identify the load graph, module search settings and edited sources.
+A private import or a private name masking a using target needs its own
+resolution context.  Ordinary private declarations stay in the overlay."
+  (let (private using isolated)
+    (pcase-dolist (`(,file . ,entries) graph)
+      (dolist (e entries)
+        (let ((spec (jai-ts-mode-entry-spec e)))
+          (cond
+           ((eq (jai-ts-mode-entry-scope e) 'file)
+            (when (equal file buffer-file-name)
+              (when (and spec (not (eq (car spec) 'load))) (setq isolated t))
+              (push (jai-ts-mode-entry-name e) private)))
+           ((eq (car spec) 'using) (push (cadr spec) using))))))
+    (list (sort (mapcar #'car graph) #'string<)
+          (when (or isolated (seq-intersection private using #'equal)) buffer-file-name)
+          jai-ts-mode-jai-directory jai-ts-mode-module-path
+          (unless jai-ts-mode-jai-directory exec-path)
+          (jai-ts-mode-index--visiting t))))
+
+(defun jai-ts-mode-index--base-for-buffer (entries)
+  "Reuse an application across buffers, never across explicit jumps."
+  (let* ((graph (jai-ts-mode-index--application))
+         (key (and buffer-file-name (jai-ts-mode-index--application-key graph)))
+         (old (and key (gethash key jai-ts-mode-index--applications))))
+    (if (and old (< (float-time) (jai-ts-mode-index--base-expires old))) old
+      (let* ((jai-ts-mode-index--graph graph)
+             (deps (jai-ts-mode-index--dependencies nil))
+             (public (append (seq-remove (lambda (e) (eq 'file (jai-ts-mode-entry-scope e))) entries)
+                             (cdr deps)))
+             (base (jai-ts-mode-index--make-base
+                    :imports (car deps) :public (jai-ts-mode-index--table public)
+                    :sources graph
+                    :aliases (cl-loop for e in public when (jai-ts-mode-entry-spec e)
+                                      collect (jai-ts-mode-entry-name e))
+                    :expires (+ 3 (float-time)))))
+        (when key (puthash key base jai-ts-mode-index--applications))
+        base))))
+
+(defun jai-ts-mode-index--file-view (base entries)
+  "Overlay private declarations and replace stale names from this file."
+  (let* ((public (jai-ts-mode-index--base-public base))
+         (original (cdr (assoc buffer-file-name (jai-ts-mode-index--base-sources base))))
+         (overlay (make-hash-table :test #'equal))
+         (changed (not (eq original entries)))
+         private local)
+    (dolist (entry entries)
+      (if (eq 'file (jai-ts-mode-entry-scope entry)) (push entry private)
+        (when changed (push entry local))))
+    (when changed
+      (let ((current (jai-ts-mode-index--table (nreverse local))))
+        (dolist (e original)
+          (when-let* ((name (jai-ts-mode-entry-name e)))
+            (unless (gethash name current) (puthash name nil current))))
+        (maphash
+         (lambda (name values)
+           (puthash name
+                    (or (append values
+                                (seq-remove (lambda (e) (equal (jai-ts-mode-entry-file e) buffer-file-name))
+                                            (gethash name public)))
+                        (gethash name (jai-ts-mode-index--base-imports base)))
+                    overlay))
+         current)))
+    (maphash (lambda (name values) (puthash name values overlay))
+             (jai-ts-mode-index--table (nreverse private)))
+    (jai-ts-mode-index--make-view :base base :overlay overlay)))
+
+(defun jai-ts-mode-index-get (name view)
+  "Look up NAME in a layered VIEW or an ordinary member table."
+  (if (hash-table-p view) (gethash name view)
+    (let ((base (jai-ts-mode-index--view-base view)))
+      (gethash name (jai-ts-mode-index--view-overlay view)
+               (or (gethash name (jai-ts-mode-index--base-public base))
+                   (gethash name (jai-ts-mode-index--base-imports base)))))))
+
+(defun jai-ts-mode-index-names (view)
+  "Enumerate unique visible names without copying the shared tables."
+  (if (hash-table-p view) (hash-table-keys view)
+    (let* ((base (jai-ts-mode-index--view-base view))
+           (public (jai-ts-mode-index--base-public base))
+           (imports (jai-ts-mode-index--base-imports base))
+           (overlay (jai-ts-mode-index--view-overlay view))
+           (names (hash-table-keys imports)))
+      (maphash (lambda (name _) (unless (gethash name imports) (push name names))) public)
+      (maphash (lambda (name values)
+                 (cond ((not values) (setq names (delete name names)))
+                       ((not (or (gethash name imports) (gethash name public))) (push name names))))
+               overlay)
+      names)))
+
+(defun jai-ts-mode-index-visible (&optional namespace)
+  "Return visible names as a flat table for callers requiring a hash table."
+  (let ((view (jai-ts-mode-index-view namespace)))
+    (if (hash-table-p view) view
+      (let* ((base (jai-ts-mode-index--view-base view))
+             (table (copy-hash-table (jai-ts-mode-index--base-imports base))))
+        (dolist (tier (list (jai-ts-mode-index--base-public base)
+                            (jai-ts-mode-index--view-overlay view)))
+          (maphash (lambda (name values)
+                     (if values (puthash name values table) (remhash name table)))
+                   tier))
+        table))))
+
 (defun jai-ts-mode-index--shadowing (entries others)
   "Include ordinary declarations that can mask import aliases."
-  (let ((aliases (cl-loop for e in (append entries others)
-                          when (jai-ts-mode-entry-spec e) collect (jai-ts-mode-entry-name e))))
+  (let ((aliases (if (jai-ts-mode-index--base-p others)
+                     (jai-ts-mode-index--base-aliases others)
+                   (cl-loop for e in (append entries others)
+                            when (jai-ts-mode-entry-spec e) collect (jai-ts-mode-entry-name e)))))
     (cl-loop for e in entries
              when (and (jai-ts-mode-entry-name e) (member (jai-ts-mode-entry-name e) aliases))
              collect (list (jai-ts-mode-entry-name e) (jai-ts-mode-entry-scope e)
                            (jai-ts-mode-entry-spec e)))))
 
-(defun jai-ts-mode-index-visible (&optional namespace)
+(defun jai-ts-mode-index-view (&optional namespace)
   "Return visible names.  Explicit navigation always validates disk state."
   (if (file-remote-p (jai-ts-mode-index-directory)) (make-hash-table :test #'equal)
     (let* ((entries (if jai-ts-mode-index-typing (jai-ts-mode-index--current-source)
@@ -554,21 +675,25 @@ Use an absolute local path for custom build layouts."
                        (or (eq entries (nth 3 old))
                            (not (and (eq (car-safe namespace) 'inside) (null (nth 1 namespace)))))
                        (or (eq entries (nth 3 old))
-                           (let ((others (cdr (nth 2 old))))
+                           (let ((others (if namespace (cdr (nth 2 old)) (nth 2 old))))
                              (equal (jai-ts-mode-index--shadowing entries others)
                                     (jai-ts-mode-index--shadowing (nth 3 old) others))))
                        (or (< (float-time) (nth 1 old))
                            (and (not namespace) (not noninteractive) (not (current-idle-time))
                                 (progn (jai-ts-mode-index-warm) t)))))
-           (deps (if valid (nth 2 old) (jai-ts-mode-index--dependencies namespace)))
+           (deps (cond (valid (nth 2 old))
+                       ((and key (null namespace)) (jai-ts-mode-index--base-for-buffer entries))
+                       (t (jai-ts-mode-index--dependencies namespace))))
            (table (cond (namespace (car deps))
                         ((and valid (eq entries (nth 3 old))) (nth 4 old))
+                        (key (jai-ts-mode-index--file-view deps entries))
                         (t (jai-ts-mode-index--overlay deps entries)))))
       (when key
         (when (> (length jai-ts-mode-index--snapshots) 12)
           (setq jai-ts-mode-index--snapshots nil))
         (setf (alist-get namespace jai-ts-mode-index--snapshots nil nil #'equal)
-              (list key (if valid (nth 1 old) (+ 3 (float-time))) deps entries table)))
+              (list key (cond (valid (nth 1 old)) (namespace (+ 3 (float-time)))
+                              (t (jai-ts-mode-index--base-expires deps))) deps entries table)))
       table)))
 
 (defun jai-ts-mode-index--cancel ()
@@ -596,7 +721,7 @@ Pending input interrupts the traversal.  Completed file scans remain cached."
                (with-current-buffer buffer
                  (let ((jai-ts-mode-index-typing t))
                    (when (eq t (while-no-input
-                                 (condition-case nil (jai-ts-mode-index-visible) (file-error nil))))
+                                 (condition-case nil (jai-ts-mode-index-view) (file-error nil))))
                      (jai-ts-mode-index-warm))))))
            (current-buffer)))))
 
