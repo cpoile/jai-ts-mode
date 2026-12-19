@@ -62,11 +62,15 @@ needed for parsing or navigation.
   definition.  On a literal =#load=, =#import=, =#import,file= or
   =#import,dir= path it opens the source file or directory's =module.jai=.
   On a qualified name such as =Math.Vector3= it follows the namespace
-  import and nested loads.  Multiple definitions appear as xref candidates.
+  import and nested loads. On a named argument it jumps to the parameter.
+  In ~item: Item = .{count = count};~ the first =count= names a field
+  and the second follows the ordinary lexical scope. Multiple plausible
+  definitions appear as xref candidates.
 - =M-?= (=xref-find-references=) finds uses of a local binding in its
-  procedure, respecting nested scopes and shadowing. For resolved non-local
-  names it checks Jai identifier tokens against the declaration in files
-  connected by =#load= and local Jai files listed by =project.el=. This can
+  procedure, respecting nested scopes and shadowing. For a procedure
+  parameter it can also find named arguments in callers. For these and
+  other cross-file searches it checks identifier tokens against declarations
+  in files connected by =#load= and local Jai files listed by =project.el=. This can
   take longer in large projects. Set =jai-ts-mode-reference-scope= to
   =application= to restrict the search to the load graph or to =nil= to
   delegate non-local references. If no project is available and the default
@@ -85,8 +89,9 @@ For a module named =Foo= the backend looks for =Foo.jai= or
    search path and follows symlinks to the installation.
 
 The resolver reads local source files and uses unsaved edits in visiting
-buffers.  It does not evaluate metaprograms, conditional compilation,
-or overload selection.  Set extra paths explicitly for custom builds.
+buffers. Known primitive argument types and argument names narrow overloads
+for calls. The resolver does not execute metaprograms or choose branches
+of conditional compilation. Set extra paths explicitly for custom builds.
 
 #+begin_src elisp
 (setq jai-ts-mode-jai-directory "/path/to/jai"
@@ -120,12 +125,25 @@ With =eldoc-mode= enabled, a call shows its signatures and highlights the
 current positional, named or variadic argument. An unambiguous signature
 can also show the comment immediately above its declaration.
 
-The resolver follows concrete annotations, aliases, promoted =using= fields,
-pointers, array elements, struct literals, casts and local initializers.
-It understands simple destructuring of procedure results, named and implicit
-array iterators, and direct polymorphic returns such as =id :: (x: $T) -> T=.
-It uses named arguments and known primitive types to narrow overloads.
-When several return types remain possible it skips member suggestions.
+The resolver follows concrete annotations, aliases, pointers, array elements,
+struct literals, casts, local initializers, simple destructuring of procedure
+results, and named and implicit array iterators. It can also infer members in
+the following cases.
+
+- In ~color: Color = .Red;~ the annotation supplies the enum for completion
+  and navigation. Assignments, equality comparisons and single return values
+  can also supply the expected type.
+- A =using= parameter or a local =using v;= promotes fields into the
+  current scope. The resolver honors simple =only= and =except= filters.
+  Local bindings take precedence.
+- A direct polymorphic return such as =id :: (x: $T) -> T= follows the
+  argument. Explicit type arguments work in calls such as =New(V)= and
+  =NewArray(5, V)[0]=.
+- For a struct like =Box :: struct (T: Type) { value: T; }=, the type
+  =Box(V)= supplies the type of =value=. Nested type names resolve in
+  their enclosing scope.
+
+When several return types remain possible the mode skips member suggestions.
 
 Generated declarations, complex generics, custom iteration, conversions,
 conditional branches and incomplete syntax can give partial results.
