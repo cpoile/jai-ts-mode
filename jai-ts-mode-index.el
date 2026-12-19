@@ -551,8 +551,9 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
         jai-ts-mode-jai-directory jai-ts-mode-module-path jai-ts-mode-index--fingerprint
         (jai-ts-mode-index--visiting)))
 
-(defun jai-ts-mode-index--dependencies (namespace)
-  "Return the imported table and shared declarations from other source files."
+(defun jai-ts-mode-index--dependencies (namespace &optional include-current)
+  "Return the imported table and shared declarations for NAMESPACE.
+With INCLUDE-CURRENT keep the whole graph in source order for shared use."
   (let ((jai-ts-mode-index--memo (make-hash-table :test #'equal))
         (inside (eq (car-safe namespace) 'inside))
         private shared imported preload others)
@@ -566,7 +567,7 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
         (unless (eq (car (jai-ts-mode-entry-spec e)) 'load)
           (if (eq (jai-ts-mode-entry-scope e) 'file)
               (when (equal file (if inside (nth 2 namespace) buffer-file-name)) (push e private))
-            (unless (equal file buffer-file-name) (push e others))
+            (when (or include-current (not (equal file buffer-file-name))) (push e others))
             (push e shared)))))
     (let ((aliases (append private shared)))
       (cond
@@ -631,8 +632,9 @@ resolution context.  Ordinary private declarations stay in the overlay."
            ((eq (car spec) 'using) (push (cadr spec) using))))))
     (list (sort (mapcar #'car graph) #'string<)
           (when (or isolated (seq-intersection private using #'equal)) buffer-file-name)
-          jai-ts-mode-jai-directory jai-ts-mode-module-path
-          (unless jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))))
+          (if jai-ts-mode-jai-directory (expand-file-name jai-ts-mode-jai-directory)
+            (jai-ts-mode-index--detect-directory))
+          jai-ts-mode-module-path)))
 
 (defun jai-ts-mode-index--unchanged-p (file previous)
   "Check FILE against PREVIOUS, including import search precedence."
@@ -668,12 +670,9 @@ resolution context.  Ordinary private declarations stay in the overlay."
       (cl-incf jai-ts-mode-index--application-misses)
       (let* ((jai-ts-mode-index--graph graph)
              (jai-ts-mode-index--observed (make-hash-table :test #'equal))
-             (deps (jai-ts-mode-index--dependencies nil))
-             ;; A typing overlay can retain moving positions across body edits.
-             ;; Publish only freshly scanned positions to other buffers.
-             (current (cdr (assoc buffer-file-name graph)))
-             (public (append (seq-remove (lambda (e) (eq 'file (jai-ts-mode-entry-scope e))) current)
-                             (cdr deps)))
+             ;; The overlay alone promotes the current file's overloads.
+             (deps (jai-ts-mode-index--dependencies nil t))
+             (public (cdr deps))
              (base (jai-ts-mode-index--make-base
                     :imports (car deps) :public (jai-ts-mode-index--table public)
                     :sources graph :versions jai-ts-mode-index--observed

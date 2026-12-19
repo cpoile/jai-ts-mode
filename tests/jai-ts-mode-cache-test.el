@@ -88,6 +88,29 @@
       (delete-file "modules/Lib.jai")
       (should (gethash "replacement" (jai-ts-mode-index-visible))))))
 
+(ert-deftest jai-ts-mode-cache-load-order-independent-of-first-buffer ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"b.jai\"; #load \"a.jai\";")
+        ("b.jai" . "f :: (x: int) {}") ("a.jai" . "f :: (x: string) {}"))
+    (let ((jai-ts-mode-entry-file buffer-file-name))
+      (with-current-buffer (find-file-noselect "b.jai")
+        (should (equal buffer-file-name (jai-ts-mode-entry-file
+                                        (car (gethash "f" (jai-ts-mode-index-visible)))))))
+      (should (equal '("a.jai" "b.jai")
+                     (mapcar (lambda (e) (file-name-nondirectory (jai-ts-mode-entry-file e)))
+                             (gethash "f" (jai-ts-mode-index-visible))))))))
+
+(ert-deftest jai-ts-mode-cache-relative-sdk ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"sub/b.jai\"; #import \"Lib\";")
+        ("sub/b.jai" . "f :: 1;") ("sdk/modules/Lib.jai" . "app_lib :: 1;")
+        ("sub/sdk/modules/Lib.jai" . "sub_lib :: 1;"))
+    (let ((jai-ts-mode-entry-file buffer-file-name) (jai-ts-mode-jai-directory "sdk"))
+      (with-current-buffer (find-file-noselect "sub/b.jai")
+        (should (gethash "sub_lib" (jai-ts-mode-index-visible))))
+      (should (gethash "app_lib" (jai-ts-mode-index-visible)))
+      (should-not (gethash "sub_lib" (jai-ts-mode-index-visible))))))
+
 (ert-deftest jai-ts-mode-cache-anonymous-loads ()
   (jai-ts-mode-test-project
       '(("app.jai" . "") ("unit.jai" . "#load \"nested.jai\";") ("nested.jai" . "nested :: 3;"))
@@ -151,7 +174,7 @@
     (let ((jai-ts-mode-index-typing t) (gc-cons-threshold 2147483648)
           (jai-ts-mode-index-gc-threshold 8388608) seen)
       (cl-letf (((symbol-function 'jai-ts-mode-index--dependencies)
-                 (lambda (_) (push gc-cons-threshold seen) (list (make-hash-table)))))
+                 (lambda (&rest _) (push gc-cons-threshold seen) (list (make-hash-table)))))
         (jai-ts-mode-index-view)
         (jai-ts-mode-index-view)
         (should (equal seen '(8388608)))
