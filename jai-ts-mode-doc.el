@@ -6,6 +6,7 @@
 
 (defun jai-ts-mode-doc-signature (entry &optional index named)
   "Format ENTRY, highlighting the argument selected by INDEX or NAMED."
+  (jai-ts-mode-index-hydrate entry)
   (let* ((params (jai-ts-mode-entry-parameters entry))
          (vararg (seq-position params t (lambda (p _) (nth 2 p))))
          (active (cond ((null index) nil) (named (assoc named params))
@@ -21,6 +22,7 @@
             ")" (when result (concat " -> " result)))))
 
 (defun jai-ts-mode-doc--format (entry)
+  (jai-ts-mode-index-hydrate entry)
   (let ((file (jai-ts-mode-entry-file entry)))
     (string-join
      (delq nil
@@ -50,6 +52,7 @@ Keep markers instead of parser nodes across edits to the completion prefix."
                                   ((equal name (treesit-node-text id t))))
                         (jai-ts-mode-types--lookup name nil (list (cons name id)))))))
               (when entries
+                (jai-ts-mode-index-hydrate-entries entries)
                 (let ((text (mapconcat #'jai-ts-mode-doc--format entries "\n\n")))
                   (with-current-buffer (get-buffer-create " *jai-completion-doc*")
                     (let ((inhibit-read-only t))

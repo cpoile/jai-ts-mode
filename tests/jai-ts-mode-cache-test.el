@@ -272,6 +272,42 @@
         (should-not (gethash "orig" visible))
         (should (= 2 jai-ts-mode-index--application-misses))))))
 
+(ert-deftest jai-ts-mode-cache-lazy-hydration ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#import \"Lib\"; main :: () { p: Alias; p.x; helper(1); }")
+        ("modules/Lib.jai" . "Point :: struct { x: int; }\nA, Alias :: int, Point;\n// Doc line.\nhelper :: (n: int) -> int { return n; }\n"))
+    (let* ((view (jai-ts-mode-index-view))
+           (entry (car (jai-ts-mode-index-get "helper" view))))
+      ;; Unopened files remain lightweight until detail fields are requested.
+      (should (eq :unknown (jai-ts-mode-entry-line entry)))
+      (should-not (jai-ts-mode-entry-parameters entry))
+      ;; Eldoc / doc / xref / type alias hydration populates exact details.
+      (should (string-match-p "helper :: (n: int) -> int" (jai-ts-mode-doc-signature entry)))
+      (should (equal "Doc line." (jai-ts-mode-entry-doc entry)))
+      (should (= 4 (jai-ts-mode-entry-line entry)))
+      ;; Multi-name constant alias in unopened file hydrates its paired type.
+      (goto-char (point-min))
+      (search-forward "p.x")
+      (let ((defs (xref-backend-definitions 'jai-ts-mode "x")))
+        (should (length= defs 1))
+        (should (string-suffix-p "Lib.jai"
+                                 (xref-file-location-file (xref-item-location (car defs)))))))))
+
+(ert-deftest jai-ts-mode-cache-hydrate-buffer-without-parser ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#import \"Lib\"; main :: () { helper(1); }")
+        ("modules/Lib.jai" . "// Plain text buffer.\nhelper :: (n: int) -> int { return n; }\n"))
+    (let* ((view (jai-ts-mode-index-view))
+           (entry (car (jai-ts-mode-index-get "helper" view)))
+           (plain (let ((auto-mode-alist nil)) (find-file-noselect "modules/Lib.jai"))))
+      (unwind-protect
+          (progn
+            (should-not (treesit-parser-list plain 'jai))
+            (should (eq :unknown (jai-ts-mode-entry-line entry)))
+            (should (string-match-p "helper :: (n: int) -> int"
+                                    (jai-ts-mode-doc-signature entry))))
+        (kill-buffer plain)))))
+
 (ert-deftest jai-ts-mode-cache-input-interruption ()
   (with-temp-buffer
     (let ((jai-ts-mode-cache--lru nil) (jai-ts-mode-snapshot-limit 1))

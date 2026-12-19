@@ -44,6 +44,7 @@
 (defun jai-ts-mode-call-filter (entries call locals)
   "Narrow overloaded ENTRIES with known arguments, retaining uncertain cases."
   (if (or (not (cdr entries)) (not (equal (treesit-node-type call) "call_expression"))) entries
+    (jai-ts-mode-index-hydrate-entries entries)
     (let ((args (jai-ts-mode-call--arguments call)))
       (or (seq-filter
            (lambda (entry)
@@ -62,7 +63,7 @@ Handle T, *T and []T results bound by $T, *$T and []$T parameters."
                                   result))
     (let* ((prefix (match-string 1 result))
            (name (match-string 2 result))
-           (params (jai-ts-mode-entry-parameters entry))
+           (params (jai-ts-mode-entry-parameters (jai-ts-mode-index-hydrate entry)))
            (wrappers (replace-regexp-in-string (rx "[]") "a" prefix))
            (remaining (substring wrappers (min (length wrappers) indices))))
       (unless (string-match-p "a" remaining)

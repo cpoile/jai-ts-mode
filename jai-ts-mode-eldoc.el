@@ -90,6 +90,7 @@ Use delimiter state even when an unfinished call parses as an ERROR."
           (widen)
           (when-let* ((call (jai-ts-mode-eldoc--call))
                       (entries (jai-ts-mode-eldoc--entries (car call))))
+            (jai-ts-mode-index-hydrate-entries entries)
             (let ((doc (and (not (cdr entries)) (jai-ts-mode-entry-doc (car entries)))))
               (funcall callback
                        (concat (mapconcat (lambda (entry)

@@ -14,7 +14,8 @@
          (+ 16 (* 8 (length value))
             (cl-loop for item across value
                      unless (or (eq item (jai-ts-mode-entry-file value))
-                                (eq item (jai-ts-mode-entry-module value)))
+                                (eq item (jai-ts-mode-entry-module value))
+                                (memq item jai-ts-mode-index--kinds))
                      sum (jai-ts-mode-stats--payload item))))
         (t 0)))
 

@@ -237,7 +237,8 @@ VALUE is the matching initializer, or :unknown outside a source scan."
             (when (member (treesit-node-type v) '("struct_literal" "cast_expression"))
               (treesit-node-text (treesit-node-child-by-field-name v "type") t))))))
 
-(cl-defun jai-ts-mode-index--entry (node id file scope &optional spec using (value :unknown))
+(cl-defun jai-ts-mode-index--populate-entry (entry node id &optional (value :unknown))
+  "Fill detail fields of ENTRY from AST NODE and optional identifier ID."
   (save-excursion
     (goto-char (treesit-node-start (or id node)))
     (let* ((kind (treesit-node-type node))
@@ -251,30 +252,161 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                       (when (or (not jai-ts-mode-index--summary)
                                 (/= bol (car jai-ts-mode-index--line)))
                         (setq jai-ts-mode-index--summary (buffer-substring-no-properties bol eol)))
-                      jai-ts-mode-index--summary)))
-      (jai-ts-mode-entry-create
-       :name (and id (treesit-node-text id t))
-       :kind (if spec "import" kind)
-       :file file :pos (point) :line (jai-ts-mode-index--line-number)
-       :column (- (point) bol) :summary summary
-       :scope scope :spec spec :using using
-       :display (when (and id (not proc))
-                  (let* ((start (treesit-node-start node))
-                         (end (min (treesit-node-end node) eol (+ 240 start))))
-                    (string-trim (if (and (= bol start) (= end eol)) summary
-                                   (buffer-substring-no-properties start end)))))
+                      jai-ts-mode-index--summary))
+           (line (jai-ts-mode-index--line-number))
+           (column (- (point) bol))
+           (display (when (and id (not proc))
+                      (let* ((start (treesit-node-start node))
+                             (end (min (treesit-node-end node) eol (+ 240 start))))
+                        (string-trim (if (and (= bol start) (= end eol)) summary
+                                       (buffer-substring-no-properties start end))))))
+           (type (unless (or proc (equal kind "struct_declaration"))
+                   (jai-ts-mode-index--entry-type node id kind value)))
+           (parameters (and proc (jai-ts-mode-index--parameters proc)))
+           (returns (when result
+                      (cl-loop for part in (treesit-node-children result t)
+                               for rtype = (pcase (treesit-node-type part)
+                                             ("types" part)
+                                             ("named_return"
+                                              (treesit-node-child-by-field-name part "type")))
+                               when rtype collect (treesit-node-text rtype t))))
+           (result-text (and result (treesit-node-text result t)))
+           (doc (jai-ts-mode-index--doc node)))
+      ;; Publish atomically with `line' last so an interrupt never leaves
+      ;; a partially hydrated entry marked as complete.
+      (let ((inhibit-quit t))
+        (setf (jai-ts-mode-entry-column entry) column
+              (jai-ts-mode-entry-summary entry) summary
+              (jai-ts-mode-entry-display entry) display
+              (jai-ts-mode-entry-type entry) type
+              (jai-ts-mode-entry-parameters entry) parameters
+              (jai-ts-mode-entry-returns entry) returns
+              (jai-ts-mode-entry-result entry) result-text
+              (jai-ts-mode-entry-doc entry) doc
+              (jai-ts-mode-entry-line entry) line))
+      entry)))
 
-       :type (unless (or proc (equal kind "struct_declaration"))
-               (jai-ts-mode-index--entry-type node id kind value))
-       :parameters (and proc (jai-ts-mode-index--parameters proc))
-       :returns (when result
-                  (cl-loop for part in (treesit-node-children result t)
-                           for type = (pcase (treesit-node-type part)
-                                        ("types" part)
-                                        ("named_return" (treesit-node-child-by-field-name part "type")))
-                           when type collect (treesit-node-text type t)))
-       :result (and result (treesit-node-text result t))
-       :doc (jai-ts-mode-index--doc node)))))
+(defconst jai-ts-mode-index--kinds
+  '("procedure_declaration" "struct_declaration" "enum_declaration"
+    "const_declaration" "variable_declaration" "import")
+  "Canonical kind strings shared across declaration records.")
+
+(defun jai-ts-mode-index--intern-kind (kind)
+  "Return a shared string for standard declaration KIND."
+  (or (car (member kind jai-ts-mode-index--kinds)) kind))
+
+(cl-defun jai-ts-mode-index--entry (node id file scope &optional spec using (value :unknown) light)
+  (let* ((target (or id node))
+         (entry (jai-ts-mode-entry-create
+                 :name (and id (treesit-node-text id t))
+                 :kind (if spec "import" (jai-ts-mode-index--intern-kind (treesit-node-type node)))
+                 :file file :pos (treesit-node-start target)
+                 :line (when light :unknown)
+                 :scope scope :spec spec :using using)))
+    (if light entry
+      (jai-ts-mode-index--populate-entry entry node id value))))
+
+(defun jai-ts-mode-index--fill-entry (entry &optional parser)
+  "Hydrate ENTRY from the current buffer, verifying its node still matches."
+  (save-restriction
+    (widen)
+    (let ((pos (jai-ts-mode-entry-pos entry))
+          (name (jai-ts-mode-entry-name entry))
+          (kind (jai-ts-mode-entry-kind entry))
+          (spec (jai-ts-mode-entry-spec entry)))
+      (when (and pos (<= (point-min) pos) (< pos (point-max)))
+        (let* ((root (if parser (treesit-parser-root-node parser)
+                       (treesit-buffer-root-node 'jai)))
+               (at (treesit-node-descendant-for-range root pos pos)))
+          (cond
+           (name
+            (let ((decl (and at (treesit-node-parent at))))
+              (when (and decl
+                         (equal (treesit-node-type at) "identifier")
+                         (= (treesit-node-start at) pos)
+                         (equal (treesit-node-text at t) name)
+                         (equal (treesit-node-field-name at) "name")
+                         (or (equal (treesit-node-type decl) kind)
+                             (and (equal kind "import")
+                                  (member (treesit-node-type decl)
+                                          '("const_declaration" "variable_declaration")))))
+                (jai-ts-mode-index--populate-entry entry decl at :unknown))))
+           ((eq (car-safe spec) 'using)
+            (when (and at
+                       (equal (treesit-node-type at) "identifier")
+                       (= (treesit-node-start at) pos)
+                       (equal (treesit-node-text at t) (cadr spec))
+                       (equal (treesit-node-type (treesit-node-parent at)) "using_statement"))
+              (jai-ts-mode-index--populate-entry entry at nil :unknown)))
+           (t
+            (let ((decl (and at (or (treesit-parent-until at (rx bos "import" eos) t) at))))
+              (when (and decl (equal (treesit-node-type decl) kind))
+                (jai-ts-mode-index--populate-entry entry decl nil :unknown))))))))))
+
+(defun jai-ts-mode-index--hydrate-group (file entries)
+  "Hydrate unhydrated ENTRIES belonging to FILE in a single buffer read."
+  (save-match-data
+    (let ((jai-ts-mode-index--line nil)
+          (jai-ts-mode-index--summary nil)
+          (buf (and file (or (get-file-buffer file)
+                             (and (not (file-remote-p file))
+                                  (let ((file-name-handler-alist nil))
+                                    (and (file-symlink-p file)
+                                         (find-buffer-visiting (file-truename file)))))))))
+      (condition-case nil
+          (cond
+           ((and buf (car (treesit-parser-list buf 'jai)))
+            (with-current-buffer buf
+              (dolist (e entries) (jai-ts-mode-index--fill-entry e))))
+           (buf
+            (let ((text (with-current-buffer buf
+                          (save-restriction
+                            (widen)
+                            (buffer-substring-no-properties (point-min) (point-max))))))
+              (with-temp-buffer
+                (insert text)
+                (let ((parser (treesit-parser-create 'jai)))
+                  (dolist (e entries) (jai-ts-mode-index--fill-entry e parser))))))
+           ((and file (not (file-remote-p file))
+                 (let ((file-name-handler-alist nil)) (jai-ts-mode-index--readable-p file)))
+            (let ((file-name-handler-alist nil))
+              (with-temp-buffer
+                (insert-file-contents file)
+                (let ((parser (treesit-parser-create 'jai)))
+                  (dolist (e entries) (jai-ts-mode-index--fill-entry e parser))))))
+           ((and file (jai-ts-mode-index--readable-p file))
+            (with-temp-buffer
+              (insert-file-contents file)
+              (let ((parser (treesit-parser-create 'jai)))
+                (dolist (e entries) (jai-ts-mode-index--fill-entry e parser))))))
+        (file-error nil))
+      (dolist (e entries)
+        (when (eq :unknown (jai-ts-mode-entry-line e))
+          (let ((inhibit-quit t))
+            (setf (jai-ts-mode-entry-column e) 0
+                  (jai-ts-mode-entry-summary e) (or (jai-ts-mode-entry-name e) "")
+                  (jai-ts-mode-entry-line e) 1)))))))
+
+(defun jai-ts-mode-index-hydrate (entry)
+  "Ensure ENTRY's detail fields are populated, reading its file if needed."
+  (when (and entry (eq :unknown (jai-ts-mode-entry-line entry)))
+    (jai-ts-mode-index--hydrate-group (jai-ts-mode-entry-file entry) (list entry)))
+  entry)
+
+(defun jai-ts-mode-index-hydrate-entries (entries)
+  "Ensure detail fields are populated for all ENTRIES, reading each file once."
+  (let (pending)
+    (dolist (e entries)
+      (when (and e (eq :unknown (jai-ts-mode-entry-line e)))
+        (push e pending)))
+    (when pending
+      (if (null (cdr pending))
+          (jai-ts-mode-index--hydrate-group (jai-ts-mode-entry-file (car pending)) pending)
+        (let ((groups (make-hash-table :test #'equal)))
+          (dolist (e pending)
+            (push e (gethash (jai-ts-mode-entry-file e) groups)))
+          (maphash #'jai-ts-mode-index--hydrate-group groups)))))
+  entries)
 
 (defun jai-ts-mode-index-using (node)
   "Return the only/except filter on a using statement or t for all names."
@@ -283,11 +415,13 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                  unless (treesit-node-check n 'extra) collect (treesit-node-text n t)))
       t))
 
-(defun jai-ts-mode-index--scan (file &optional parser)
-  "Collect declarations in source order, retaining no parser nodes."
+(defun jai-ts-mode-index--scan (file &optional parser light)
+  "Collect declarations in source order, retaining no parser nodes.
+When LIGHT is non-nil, omit detail fields and hydrate them on demand."
   (save-restriction
     (widen)
-    (let ((jai-ts-mode-index--line (cons (point-min) 1)) jai-ts-mode-index--summary entries)
+    (let ((jai-ts-mode-index--line (unless light (cons (point-min) 1)))
+          jai-ts-mode-index--summary entries)
       (cl-labels
           ((walk-children (parent scope using)
              (dotimes (idx (treesit-node-child-count parent t))
@@ -306,11 +440,13 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                    ("identifier"
                     (when (and using (equal (treesit-node-type parent) "using_statement"))
                       (push (jai-ts-mode-index--entry node nil file scope
-                                                      (list 'using (treesit-node-text node t)) using)
+                                                      (list 'using (treesit-node-text node t))
+                                                      using :unknown light)
                             entries)))
                    ("import"
                     (when-let* ((spec (jai-ts-mode-source-directive node)))
-                      (push (jai-ts-mode-index--entry node nil file scope spec using) entries)))
+                      (push (jai-ts-mode-index--entry node nil file scope spec using :unknown light)
+                            entries)))
                    ((or "variable_declaration" "const_declaration")
                     ;; Pair fields once, even for a long multi-name declaration.
                     (let (names values)
@@ -329,11 +465,13 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                                (spec (and (equal (treesit-node-type v) "import")
                                           (jai-ts-mode-source-directive v))))
                           (when (equal (treesit-node-type id) "identifier")
-                            (push (jai-ts-mode-index--entry node id file scope spec using v) entries))))))
+                            (push (jai-ts-mode-index--entry node id file scope spec using v light)
+                                  entries))))))
                    ((or "procedure_declaration" "enum_declaration" "struct_declaration")
                     (when-let* ((id (treesit-node-child-by-field-name node "name"))
                                 ((equal (treesit-node-type id) "identifier")))
-                      (push (jai-ts-mode-index--entry node id file scope nil using nil) entries))))))))
+                      (push (jai-ts-mode-index--entry node id file scope nil using nil light)
+                            entries))))))))
         (walk-children (if parser (treesit-parser-root-node parser)
                          (treesit-buffer-root-node 'jai))
                        'export nil))
@@ -430,10 +568,10 @@ on case-insensitive systems so `get-file-buffer' handles casing."
             (with-current-buffer buf
               (erase-buffer)
               (insert-file-contents file)
-              (jai-ts-mode-index--scan file parser))))
+              (jai-ts-mode-index--scan file parser t))))
       (with-temp-buffer
         (insert-file-contents file)
-        (jai-ts-mode-index--scan file (treesit-parser-create 'jai))))))
+        (jai-ts-mode-index--scan file (treesit-parser-create 'jai) t)))))
 
 (defun jai-ts-mode-index--file (file)
   "Prefer unsaved edits to disk.  Index unopened files without visiting them."

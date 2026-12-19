@@ -102,7 +102,8 @@
             (origin (jai-ts-mode-types--origin entry ns))
             (locals (jai-ts-mode-types--locals entry)))
         (cond ((and (equal (jai-ts-mode-entry-kind entry) "const_declaration")
-                    (jai-ts-mode-entry-type entry))
+                    (progn (jai-ts-mode-index-hydrate entry)
+                           (jai-ts-mode-entry-type entry)))
                (jai-ts-mode-types--resolve (jai-ts-mode-entry-type entry) origin locals indices))
               ((zerop indices)
                (let* ((direct (jai-ts-mode-types--members entry))
@@ -191,7 +192,8 @@
                 ;; Compare resolved declarations, since two files can use
                 ;; the same spelling for different private return types.
                 (types (delete-dups
-                        (cl-loop for e in (jai-ts-mode-call-filter (car selected) node locals)
+                        (cl-loop for e in (jai-ts-mode-index-hydrate-entries
+                                           (jai-ts-mode-call-filter (car selected) node locals))
                                  for result = (nth (or slot 0) (jai-ts-mode-entry-returns e))
                                  for generic = (jai-ts-mode-call-generic e node result indices)
                                  collect (if generic
@@ -221,7 +223,10 @@
                              (table (jai-ts-mode-index-visible module)))
                    (puthash module table jai-ts-mode-types--views)
                    (cons (apply #'append (hash-table-values table)) module)))
-                ((jai-ts-mode-entry-type entry)
+                ((and (not (member (jai-ts-mode-entry-kind entry)
+                                   '("struct_declaration" "enum_declaration" "procedure_declaration")))
+                      (progn (jai-ts-mode-index-hydrate entry)
+                             (jai-ts-mode-entry-type entry)))
                  (jai-ts-mode-types--resolve (jai-ts-mode-entry-type entry)
                                              (jai-ts-mode-types--origin entry ns)
                                              (jai-ts-mode-types--locals entry)

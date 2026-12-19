@@ -73,10 +73,12 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
   (if-let* ((target (jai-ts-mode-index-target entry)))
       (jai-ts-mode-xref--entry target)
     (if-let* ((file (jai-ts-mode-entry-file entry)))
-        (xref-make-match (jai-ts-mode-entry-summary entry)
-                         (xref-make-file-location file (jai-ts-mode-entry-line entry)
-                                                  (jai-ts-mode-entry-column entry))
-                         (length (jai-ts-mode-entry-name entry)))
+        (progn
+          (jai-ts-mode-index-hydrate entry)
+          (xref-make-match (jai-ts-mode-entry-summary entry)
+                           (xref-make-file-location file (jai-ts-mode-entry-line entry)
+                                                    (jai-ts-mode-entry-column entry))
+                           (length (jai-ts-mode-entry-name entry))))
       (jai-ts-mode-xref--item (jai-ts-mode-entry-pos entry)))))
 
 (defun jai-ts-mode-xref--source-definitions (node name)
@@ -84,7 +86,10 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
   (if-let* ((spec (and node (jai-ts-mode-source-directive node))))
       (when-let* ((file (jai-ts-mode-index-resolve spec (jai-ts-mode-index-directory))))
         (list (jai-ts-mode-xref--entry file)))
-    (mapcar #'jai-ts-mode-xref--source-item (jai-ts-mode-types-lookup name node))))
+    (let ((entries (jai-ts-mode-types-lookup name node)))
+      (jai-ts-mode-index-hydrate-entries
+       (cl-loop for e in entries unless (jai-ts-mode-entry-spec e) collect e))
+      (mapcar #'jai-ts-mode-xref--source-item entries))))
 
 (cl-defmethod xref-backend-identifier-at-point ((_backend (eql jai-ts-mode)))
   (when-let* ((node (jai-ts-mode-xref--node)))
