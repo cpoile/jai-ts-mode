@@ -96,7 +96,7 @@ Use an absolute local path for custom build layouts."
   :group 'jai-ts)
 
 (cl-defstruct (jai-ts-mode-entry (:constructor jai-ts-mode-entry-create))
-  name kind file pos line column summary scope spec using parameters result doc type module (members :unknown))
+  name kind file pos line column summary scope spec using parameters result doc type module display (members :unknown))
 
 (defvar jai-ts-mode-index--files (make-hash-table :test #'equal))
 (defvar jai-ts-mode-index--edges (make-hash-table :test #'equal))
@@ -170,13 +170,33 @@ Use an absolute local path for custom build layouts."
        :column (- (point) (line-beginning-position))
        :summary (buffer-substring-no-properties (line-beginning-position) (line-end-position))
        :scope scope :spec spec :using using
-       :type (or (treesit-node-text (treesit-node-child-by-field-name node "type") t)
+       :display (when (and id (not proc))
+                  (string-trim
+                   (buffer-substring-no-properties
+                    (treesit-node-start node)
+                    (min (treesit-node-end node) (line-end-position)
+                         (+ 240 (treesit-node-start node))))))
+
+       :type (or (when (equal (treesit-node-type node) "const_declaration")
+                   (let ((v (treesit-node-child-by-field-name node "value")))
+                     (pcase (treesit-node-type v)
+                       ((or "identifier" "member_expression" "unary_expression")
+                        (treesit-node-text v t))
+                       ("directive_type" (treesit-node-text (jai-ts-mode-index-child v "types") t)))))
+                 (treesit-node-text (treesit-node-child-by-field-name node "type") t)
                  (when-let* ((value (treesit-node-child-by-field-name node "value"))
                              ((member (treesit-node-type value) '("struct_literal" "cast_expression"))))
                    (treesit-node-text (treesit-node-child-by-field-name value "type") t)))
        :parameters (and proc (jai-ts-mode-index--parameters proc))
        :result (and proc (treesit-node-text (treesit-node-child-by-field-name proc "result") t))
        :doc (jai-ts-mode-index--doc node)))))
+
+(defun jai-ts-mode-index-using (node)
+  "Return the only/except filter on a using statement or t for all names."
+  (or (when-let* ((prefix (jai-ts-mode-index-child node "using_prefix")))
+        (cl-loop for n in (treesit-node-children prefix t)
+                 unless (treesit-node-check n 'extra) collect (treesit-node-text n t)))
+      t))
 
 (defun jai-ts-mode-index--scan (file)
   "Collect declarations in source order, retaining no parser nodes."
@@ -196,14 +216,7 @@ Use an absolute local path for custom build layouts."
                       "block" "expression_statement")
                   (walk (treesit-node-children node t) scope using))
                  ("using_statement"
-                  (let* ((children (treesit-node-children node t))
-                         (prefix (seq-find (lambda (n) (equal (treesit-node-type n) "using_prefix"))
-                                           children)))
-                    (walk children scope
-                          (or (and prefix (mapcar (lambda (n) (treesit-node-text n t))
-                                                  (seq-remove (lambda (c) (treesit-node-check c 'extra))
-                                                              (treesit-node-children prefix t))))
-                              t))))
+                  (walk (treesit-node-children node t) scope (jai-ts-mode-index-using node)))
                  ("identifier"
                   (when (and using (equal (treesit-node-type (treesit-node-parent node)) "using_statement"))
                     (push (jai-ts-mode-index--entry node nil file scope

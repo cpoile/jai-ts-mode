@@ -15,12 +15,14 @@
       (when (and block (equal (treesit-node-text id t) (jai-ts-mode-entry-name entry))
                  (equal (treesit-node-type decl) (jai-ts-mode-entry-kind entry)))
         (dolist (field (treesit-node-children block t))
-          (when (equal (treesit-node-type field) "using_statement")
-            (setq field (or (jai-ts-mode-index-child field "variable_declaration") field)))
-          (dolist (name (treesit-node-children field t))
-            (when (jai-ts-mode-declaration-name-p name)
-              (push (jai-ts-mode-index--entry field name (jai-ts-mode-entry-file entry) 'member)
-                    fields)))))
+          (let ((filter (and (equal (treesit-node-type field) "using_statement")
+                             (jai-ts-mode-index-using field))))
+            (when filter (setq field (or (jai-ts-mode-index-child field "variable_declaration") field)))
+            (dolist (name (treesit-node-children field t))
+              (when (jai-ts-mode-declaration-name-p name)
+                (push (jai-ts-mode-index--entry field name (jai-ts-mode-entry-file entry)
+                                                'member nil filter)
+                      fields))))))
       (nreverse fields))))
 
 (defun jai-ts-mode-types--members (entry)
@@ -64,6 +66,31 @@
             (list (jai-ts-mode-index--entry decl id buffer-file-name 'local)))))
     (gethash name (jai-ts-mode-index-visible namespace))))
 
+(defvar jai-ts-mode-types--path nil)
+
+(defun jai-ts-mode-types--aggregate (entry ns locals)
+  "Expand aliases and promoted fields, retaining direct field precedence."
+  (let ((key (cons (jai-ts-mode-entry-file entry) (jai-ts-mode-entry-pos entry))))
+    (unless (or (member key jai-ts-mode-types--path) (>= (length jai-ts-mode-types--path) 24))
+      (let ((jai-ts-mode-types--path (cons key jai-ts-mode-types--path))
+            (origin (jai-ts-mode-types--origin entry ns)))
+        (if (and (equal (jai-ts-mode-entry-kind entry) "const_declaration")
+                 (jai-ts-mode-entry-type entry))
+            (jai-ts-mode-types--resolve (jai-ts-mode-entry-type entry) origin locals 0)
+          (let* ((direct (jai-ts-mode-types--members entry))
+                 (names (mapcar #'jai-ts-mode-entry-name direct))
+                 promoted)
+            (dolist (field direct)
+              (when-let* ((filter (jai-ts-mode-entry-using field))
+                          (base (jai-ts-mode-types--resolve (jai-ts-mode-entry-type field) origin locals 0)))
+                (dolist (child (car base))
+                  (let ((name (jai-ts-mode-entry-name child)))
+                    (when (and (not (member name names)) (jai-ts-mode-index--allowed filter name))
+                      (let ((copy (copy-jai-ts-mode-entry child)))
+                        (when (cdr base) (setf (jai-ts-mode-entry-module copy) (nth 1 (cdr base))))
+                        (push copy promoted)))))))
+            (cons (append direct (delete-dups (nreverse promoted))) origin)))))))
+
 (defun jai-ts-mode-types--resolve (type namespace locals indices)
   "Resolve an explicit TYPE with INDICES subscripts, retaining module context."
   (when type
@@ -82,8 +109,7 @@
                      (cons 'module file))))
              (entries (and (or (not alias) ns) (jai-ts-mode-types--lookup name ns locals))))
         (when (length= entries 1)
-          (cons (jai-ts-mode-types--members (car entries))
-                (jai-ts-mode-types--origin (car entries) ns)))))))
+          (jai-ts-mode-types--aggregate (car entries) ns locals))))))
 
 (defun jai-ts-mode-types--expression (node locals indices depth)
   "Return (MEMBERS . NAMESPACE) for NODE, bounding initializer recursion."
@@ -140,8 +166,7 @@
                    (jai-ts-mode-types--expression
                     value (jai-ts-mode-visible-locals value (treesit-node-start value))
                     indices (1+ depth)))))
-              ((zerop indices) (cons (jai-ts-mode-types--members entry)
-                                     (jai-ts-mode-types--origin entry ns)))))))))))
+              ((zerop indices) (jai-ts-mode-types--aggregate entry ns locals))))))))))
 
 (defun jai-ts-mode-types-at-dot (dot locals)
   "Find the complete receiver ending before DOT, even during error recovery."

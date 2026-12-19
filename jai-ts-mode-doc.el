@@ -26,16 +26,16 @@
      (delq nil
            (list (if (equal (jai-ts-mode-entry-kind entry) "procedure_declaration")
                      (jai-ts-mode-doc-signature entry)
-                   (string-trim (jai-ts-mode-entry-summary entry)))
+                   (or (jai-ts-mode-entry-display entry) (string-trim (jai-ts-mode-entry-summary entry))))
                  (jai-ts-mode-entry-doc entry)
                  (and file (propertize (file-name-nondirectory file) 'face 'shadow))))
      "\n")))
 
 (defun jai-ts-mode-doc-provider (table locals)
   "Return a lazy documentation callback for TABLE and LOCALS.
-Keep positions instead of parser nodes across edits to the completion prefix."
+Keep markers instead of parser nodes across edits to the completion prefix."
   (let ((source (current-buffer))
-        (positions (mapcar (lambda (b) (cons (car b) (and (cdr b) (treesit-node-start (cdr b)))))
+        (positions (mapcar (lambda (b) (cons (car b) (and (cdr b) (copy-marker (treesit-node-start (cdr b)) t))))
                            locals)))
     (lambda (name)
       (when (buffer-live-p source)

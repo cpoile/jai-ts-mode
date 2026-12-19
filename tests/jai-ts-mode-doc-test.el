@@ -40,4 +40,14 @@
     (should-not (memq #'jai-ts-mode-completion-at-point completion-at-point-functions))
     (should-not (memq #'jai-ts-mode-xref-backend xref-backend-functions))))
 
+(ert-deftest jai-ts-mode-doc-later-local ()
+  (with-temp-buffer
+    (insert "main :: (formal: int) { ru; run :: (x: int) {} }")
+    (delay-mode-hooks (jai-ts-mode))
+    (search-backward "ru;") (forward-char 2)
+    (let ((doc (plist-get (nthcdr 3 (jai-ts-mode-completion-at-point)) :company-doc-buffer)))
+      (insert "n")
+      (should (equal (with-current-buffer (funcall doc "formal") (buffer-string)) "formal: int"))
+      (should (equal (with-current-buffer (funcall doc "run") (buffer-string)) "run :: (x: int)")))))
+
 (provide 'jai-ts-mode-doc-test)
