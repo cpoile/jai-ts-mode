@@ -75,6 +75,19 @@ An absent OWNER means the name is also visible to nested procedures."
 
 (defvar jai-ts-mode--identifiers-query
   (treesit-query-compile 'jai '((identifier) @id)))
+;; Match declaration sites in the parser.  Walking every reference in Lisp
+;; dominates completion and signature lookup in long procedures.
+(defvar jai-ts-mode--declarations-query
+  (treesit-query-compile
+   'jai '((procedure_declaration name: (identifier) @id)
+          (struct_declaration name: (identifier) @id)
+          (enum_declaration name: (identifier) @id)
+          (const_declaration name: (identifier) @id)
+          (variable_declaration name: (identifier) @id)
+          (parameter name: (identifier) @id)
+          (named_return name: (identifier) @id)
+          (iterator_binding (identifier) @id)
+          (polymorphic_type (identifier) @id))))
 (defvar jai-ts-mode--loops-query
   (treesit-query-compile 'jai '((for_statement) @loop)))
 
@@ -83,9 +96,9 @@ An absent OWNER means the name is also visible to nested procedures."
 Inner scopes take precedence.  Implicit iterators mask outer variables."
   (let (bindings)
     (dolist (id (treesit-query-capture
-                 root (if name `(((identifier) @id (:equal @id ,name)))
-                        jai-ts-mode--identifiers-query) nil nil t))
-      (when-let* ((binding (jai-ts-mode--binding id)))
+                 root jai-ts-mode--declarations-query nil nil t))
+      (when-let* (((or (not name) (equal name (treesit-node-text id t))))
+                  (binding (jai-ts-mode--binding id)))
         (push binding bindings)))
     (when (member name '(nil "it" "it_index"))
       (dolist (loop (treesit-query-capture root jai-ts-mode--loops-query nil nil t))
