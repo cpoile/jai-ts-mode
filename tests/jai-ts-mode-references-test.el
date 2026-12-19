@@ -68,10 +68,11 @@
       '(("modules/Lib.jai" . "run :: () {}")
         ("app.jai" . "#import \"Alias\"; main :: () { run(); }"))
     (skip-unless (ignore-errors (make-symbolic-link "Lib.jai" (expand-file-name "modules/Alias.jai" root)) t))
+    (make-symbolic-link "app.jai" (expand-file-name "second.jai" root))
     (let ((jai-ts-mode-reference-scope 'project))
       (goto-char 1)
       (cl-letf (((symbol-function 'project-current) (lambda (&rest _) (cons 'transient root)))
-                ((symbol-function 'project-files) (lambda (&rest _) '("app.jai"))))
+                ((symbol-function 'project-files) (lambda (&rest _) '("app.jai" "second.jai"))))
         (should (length= (xref-backend-references 'jai-ts-mode "run") 1))))))
 
 (ert-deftest jai-ts-mode-references-overloads ()

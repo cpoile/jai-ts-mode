@@ -149,7 +149,28 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
                  (setq matches (jai-ts-mode-references identifier id)))
             (cdr matches))
            (t (mapcar #'jai-ts-mode-xref--item (cdr positions)))))))
-     ((setq matches (jai-ts-mode-references identifier (jai-ts-mode-xref--node))) (cdr matches))
+     ((setq matches
+            (save-restriction
+              ;; Tree-sitter nodes taken before widening can have stale parents.
+              (widen)
+              (let* ((node (jai-ts-mode-xref--node))
+                     (root (and node (jai-ts-mode-targets-label-p node)
+                                (jai-ts-mode--binding-root node)))
+                     (entries (and root (jai-ts-mode-targets identifier node))))
+                (if (and entries
+                         (seq-every-p
+                          (lambda (e)
+                            (and (equal (jai-ts-mode-entry-kind e) "parameter")
+                                 (equal (jai-ts-mode-entry-file e) buffer-file-name)
+                                 (<= (treesit-node-start root) (jai-ts-mode-entry-pos e))
+                                 (< (jai-ts-mode-entry-pos e) (treesit-node-end root))
+                                 (jai-ts-mode--procedure
+                                  (jai-ts-mode--procedure
+                                   (treesit-node-at (jai-ts-mode-entry-pos e) 'jai)))))
+                          entries))
+                    (cons 'resolved (jai-ts-mode-xref--procedure-references identifier node root))
+                  (jai-ts-mode-references identifier node)))))
+      (cdr matches))
      (jai-ts-mode-xref-fallback-backend
       (xref-backend-references jai-ts-mode-xref-fallback-backend identifier))
      (t (cl-call-next-method)))))

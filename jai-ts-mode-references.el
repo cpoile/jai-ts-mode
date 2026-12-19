@@ -95,6 +95,22 @@ files reported by project.el.  Nil delegates non-local searches."
                   (jai-ts-mode-index-typing t))
               (jai-ts-mode-references--matches name targets))))))))
 
+(defun jai-ts-mode-references--unique (groups)
+  "Merge reference GROUPS, reporting one hit per physical source location.
+Scan each spelling first, as relative imports can resolve differently."
+  (let ((seen (make-hash-table :test #'equal)) result)
+    (dolist (hits groups)
+      (when hits
+        (let* ((file (xref-file-location-file (xref-item-location (car hits))))
+               (key (jai-ts-mode-index--canonical file jai-ts-mode-index--directories)))
+          (dolist (hit hits)
+            (let* ((loc (xref-item-location hit))
+                   (id (list key (xref-file-location-line loc) (xref-file-location-column loc))))
+              (unless (gethash id seen)
+                (puthash id t seen)
+                (push hit result)))))))
+    (nreverse result)))
+
 (defun jai-ts-mode-references (name node)
   "Return (resolved . XREFS) for a known source name, nil for fallback."
   (when (and jai-ts-mode-reference-scope buffer-file-name
@@ -129,7 +145,7 @@ files reported by project.el.  Nil delegates non-local searches."
                    (push (jai-ts-mode-references--scan file name targets (and kind graph)
                                                        (and (eq kind 'shared) shared))
                          hits)))
-               (let ((results (apply #'append (nreverse hits))))
+               (let ((results (jai-ts-mode-references--unique (nreverse hits))))
                  ;; Without a project the graph cannot find external importers.
                  (when (or results project (eq jai-ts-mode-reference-scope 'application))
                    (cons 'resolved results)))))))))))

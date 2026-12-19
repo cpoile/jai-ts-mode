@@ -93,5 +93,14 @@
     (goto-char 1) (search-forward "{ x")
     (should (equal '(("main.jai" 1 22)) (jai-ts-mode-test-targets "x")))))
 
+(ert-deftest jai-ts-mode-targets-narrowed-local-label ()
+  (jai-ts-mode-test-project
+      '(("main.jai" . "f :: (x: int) { use(x); }\nmain :: () {\n f :: (x: int) { use(x); }\n f(x = 1);\n}"))
+    (goto-char 1) (search-forward "f(x")
+    (save-restriction
+      (narrow-to-region (line-beginning-position) (line-end-position))
+      (cl-letf (((symbol-function 'project-current) (lambda (&rest _) (ert-fail "Escaped local scope"))))
+        (should (equal '(("main.jai" 3 21) ("main.jai" 4 3)) (jai-ts-mode-test-targets "x" t)))))))
+
 (provide 'jai-ts-mode-targets-test)
 ;;; jai-ts-mode-targets-test.el ends here

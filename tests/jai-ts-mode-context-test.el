@@ -4,7 +4,7 @@
 (require 'jai-ts-mode-xref)
 
 (ert-deftest jai-ts-mode-context-enum-completion ()
-  (dolist (source '("v: Color = .|" "v: Color : .|;" "c = .|" "c = .|;"
+  (dolist (source '("a: Color : .Red; a == .|;" "v: Color = .|" "v: Color : .|;" "c = .|" "c = .|;"
                     "c = /* comment */ .|" "c == .|;" "c != .|"
                     "s.color = .|;" "return .|;" "return .|"))
     (with-temp-buffer

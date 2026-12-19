@@ -231,8 +231,11 @@ Use an absolute local path for custom build layouts."
 (defun jai-ts-mode-index--entry-type (node id kind value)
   "Return the declared or inferred type of ID in NODE of KIND.
 VALUE is the matching initializer, or :unknown outside a source scan."
-  (or (and (not (equal kind "const_declaration"))
-           (treesit-node-text (treesit-node-child-by-field-name node "type") t))
+  (or (when-let* ((annotation (treesit-node-child-by-field-name node "type"))
+                  (text (treesit-node-text annotation t)))
+        ;; A Type constant can itself name another type.  A typed value
+        ;; such as RED : Color : .Red gets its type from the annotation.
+        (unless (and (equal kind "const_declaration") (equal text "Type")) text))
       (let ((v (if (eq value :unknown) (jai-ts-mode-index--initializer node id) value)))
         (or (when (equal kind "const_declaration")
               (pcase (treesit-node-type v)
