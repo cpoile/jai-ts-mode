@@ -146,6 +146,27 @@ Set =jai-ts-mode-enable-completion= or =jai-ts-mode-enable-eldoc= to =nil=
 before entering the mode to disable either provider independently. Neither
 option changes the global completion or Eldoc settings.
 
+** Index memory and diagnostics
+=M-x jai-ts-mode-stats= reports indexed files and declarations, shared
+indexes, snapshots, cache hits, misses, evictions and estimated Lisp storage
+across buffers. The estimate samples up to 512 declaration records and
+counts shared tables once. It excludes native parser memory, buffer text
+and allocator overhead. The command does not index additional source files.
+
+Buffers in the same load graph share declaration and import tables.
+Private names and unsaved edits take precedence in a buffer-local overlay.
+Private imports can require a separate index. The default global budget of
+eight snapshots counts each buffer and namespace combination. Least recently
+used snapshots are evicted first. A timer also drops unused snapshots after
+roughly 30–60 seconds. File declarations remain cached separately.
+
+Customize =jai-ts-mode-snapshot-limit= to adjust that budget. Zero disables
+retention of editing snapshots. During expensive indexing, the mode lowers
+larger GC thresholds to =jai-ts-mode-index-gc-threshold= (8 MiB by default)
+and temporarily disables the percentage floor in that case. This controls
+allocation between collections, not the total size of the index. Set it to
+=nil= to preserve your normal GC settings throughout.
+
 ** Features & optional bindings
 - Defun, sexp, list, and sentence structural navigation via
   =treesit-thing-settings= on Emacs 30+, plus =jai-ts-mode--prev-defun= /

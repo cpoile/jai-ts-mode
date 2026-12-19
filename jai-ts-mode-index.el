@@ -272,6 +272,13 @@ Use an absolute local path for custom build layouts."
         (walk (treesit-node-children (treesit-buffer-root-node 'jai) t) 'export nil))
       (nreverse entries))))
 
+(defvar jai-ts-mode-index--file-hits 0)
+(defvar jai-ts-mode-index--file-misses 0)
+(defvar jai-ts-mode-index--application-hits 0)
+(defvar jai-ts-mode-index--application-misses 0)
+(defvar jai-ts-mode-index--snapshot-hits 0)
+(defvar jai-ts-mode-index--snapshot-misses 0)
+
 (defvar jai-ts-mode-index--access (make-hash-table :test #'equal))
 (defvar jai-ts-mode-index--next-prune 0)
 
@@ -298,7 +305,9 @@ Use an absolute local path for custom build layouts."
   (if (not file) (jai-ts-mode-index-with-gc (jai-ts-mode-index--scan nil))
     (let ((key (jai-ts-mode-index--version file))
           (old (gethash file jai-ts-mode-index--files)))
-      (if (equal key (car old)) (cdr old)
+      (if (equal key (car old))
+          (progn (cl-incf jai-ts-mode-index--file-hits) (cdr old))
+        (cl-incf jai-ts-mode-index--file-misses)
         (jai-ts-mode-index-with-gc
          (let ((entries
                 (if-let* ((buf (get-file-buffer file)))
@@ -594,7 +603,9 @@ resolution context.  Ordinary private declarations stay in the overlay."
   (let* ((graph (jai-ts-mode-index--application))
          (key (and buffer-file-name (jai-ts-mode-index--application-key graph)))
          (old (and key (gethash key jai-ts-mode-index--applications))))
-    (if (and old (< (float-time) (jai-ts-mode-index--base-expires old))) old
+    (if (and old (< (float-time) (jai-ts-mode-index--base-expires old)))
+        (progn (cl-incf jai-ts-mode-index--application-hits) old)
+      (cl-incf jai-ts-mode-index--application-misses)
       (let* ((jai-ts-mode-index--graph graph)
              (deps (jai-ts-mode-index--dependencies nil))
              (public (append (seq-remove (lambda (e) (eq 'file (jai-ts-mode-entry-scope e))) entries)
@@ -713,6 +724,9 @@ resolution context.  Ordinary private declarations stay in the overlay."
                         (key (jai-ts-mode-index--file-view deps entries))
                         (t (jai-ts-mode-index--overlay deps entries)))))
       (when key
+        (unless jai-ts-mode-cache--transient
+          (if valid (cl-incf jai-ts-mode-index--snapshot-hits)
+            (cl-incf jai-ts-mode-index--snapshot-misses)))
         (jai-ts-mode-cache-store
          namespace (list key (cond (valid (nth 1 old)) (namespace (+ 3 (float-time)))
                                    (t (jai-ts-mode-index--base-expires deps))) deps entries table)))

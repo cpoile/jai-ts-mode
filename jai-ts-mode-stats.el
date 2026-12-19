@@ -1,0 +1,110 @@
+;;; jai-ts-mode-stats.el --- Inspect the Jai source caches -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: MIT
+;;; Code:
+
+(require 'jai-ts-mode-index)
+
+;; Approximate the dominant allocations on 64-bit Emacs.  Walking the entire
+;; object graph with an identity table would itself cost substantial memory.
+(defun jai-ts-mode-stats--payload (value)
+  (cond ((stringp value) (+ 32 (string-bytes value)))
+        ((consp value)
+         (cl-loop for item in value sum (+ 16 (jai-ts-mode-stats--payload item))))
+        ((jai-ts-mode-entry-p value)
+         (+ 16 (* 8 (length value))
+            (cl-loop for item across value
+                     unless (or (eq item (jai-ts-mode-entry-file value))
+                                (eq item (jai-ts-mode-entry-module value)))
+                     sum (jai-ts-mode-stats--payload item))))
+        (t 0)))
+
+(defun jai-ts-mode-stats--records ()
+  "Count declarations exactly and sample up to 512 records for payload size."
+  (let ((count 0) (records 0) (size 0) (samples 0) (next 0))
+    (maphash (lambda (_ data)
+               (cl-incf count (length (cdr data))))
+             jai-ts-mode-index--files)
+    (let ((stride (max 1 (ceiling count 512))))
+      (maphash
+       (lambda (_ data)
+         (let* ((items (cdr data)) (end (+ records (length items))))
+           (when (< next end)
+             (setq items (nthcdr (- next records) items))
+             (while items
+               (cl-incf samples)
+               (cl-incf size (jai-ts-mode-stats--payload (car items)))
+               (cl-incf next stride)
+               (setq items (nthcdr stride items))))
+           (setq records end)))
+       jai-ts-mode-index--files))
+    (list count (if (zerop samples) 0 (/ (* count size) samples)) samples)))
+
+(defun jai-ts-mode-stats--table-size (table &optional exports)
+  "Estimate table storage, including shallow copies of exported declarations."
+  (let ((bytes (+ 64 (* 32 (hash-table-size table)))))
+    (maphash (lambda (_ entries)
+               (cl-incf bytes (* 16 (length entries)))
+               (when exports
+                 (dolist (e entries)
+                   (when (jai-ts-mode-entry-module e)
+                     (cl-incf bytes (+ 16 (* 8 (length e))))))))
+             table)
+    bytes))
+
+(defun jai-ts-mode-stats-collect ()
+  "Return a plist of current global cache statistics.  Do not scan sources."
+  (let* ((records (jai-ts-mode-stats--records))
+         (bases (make-hash-table :test #'eq))
+         (buffers 0) (snapshots 0) (tables 0) (overlays 0))
+    (dolist (buf (buffer-list))
+      (when-let* ((items (buffer-local-value 'jai-ts-mode-index--snapshots buf)))
+        (cl-incf buffers)
+        (dolist (item items)
+          (cl-incf snapshots)
+          (let ((view (nth 4 (cdr item))))
+            (if (hash-table-p view)
+                (cl-incf tables (jai-ts-mode-stats--table-size view t))
+              (let ((base (jai-ts-mode-index--view-base view))
+                    (overlay (jai-ts-mode-index--view-overlay view)))
+                (cl-incf overlays (hash-table-count overlay))
+                (cl-incf tables (jai-ts-mode-stats--table-size overlay))
+                (unless (gethash base bases)
+                  (puthash base t bases)
+                  (cl-incf tables (jai-ts-mode-stats--table-size (jai-ts-mode-index--base-public base)))
+                  (cl-incf tables (jai-ts-mode-stats--table-size (jai-ts-mode-index--base-imports base) t)))))))))
+    (list :files (hash-table-count jai-ts-mode-index--files)
+          :edges (hash-table-count jai-ts-mode-index--edges)
+          :records (car records) :samples (nth 2 records)
+          :file-bytes (cadr records) :view-bytes tables
+          :buffers buffers :snapshots snapshots :overrides overlays
+          :applications (hash-table-count bases))))
+
+(defun jai-ts-mode-stats-report ()
+  "Format the current statistics for a help buffer."
+  (let ((s (jai-ts-mode-stats-collect)))
+    (format (concat "Jai source tools  ·  All buffers\n\n"
+                    "Indexed files          %8d\nDeclaration records    %8d\n"
+                    "Loader checks cached   %8d\nShared indexes in use  %8d\n"
+                    "Buffers with snapshots %8d\nSnapshots              %8d / %d\n"
+                    "File-specific names    %8d\nLRU and age evictions  %8d\n\n"
+                    "Cache                     Hits    Misses\n"
+                    "Files                 %8d  %8d\nApplications          %8d  %8d\n"
+                    "Editing snapshots     %8d  %8d\n\n"
+                    "Estimated Lisp storage\n"
+                    "Declarations           %8.2f MiB\nVisibility tables      %8.2f MiB\n"
+                    "Total                  %8.2f MiB\n\n"
+                    "Counts are session-wide. Estimates sample %d declaration records\n"
+                    "and count each shared index once. Excludes buffer text, native\n"
+                    "syntax trees, allocator overhead and process memory.\n")
+            (plist-get s :files) (plist-get s :records) (plist-get s :edges)
+            (plist-get s :applications) (plist-get s :buffers)
+            (plist-get s :snapshots) jai-ts-mode-snapshot-limit (plist-get s :overrides)
+            jai-ts-mode-cache--evictions jai-ts-mode-index--file-hits jai-ts-mode-index--file-misses
+            jai-ts-mode-index--application-hits jai-ts-mode-index--application-misses
+            jai-ts-mode-index--snapshot-hits jai-ts-mode-index--snapshot-misses
+            (/ (plist-get s :file-bytes) 1048576.0) (/ (plist-get s :view-bytes) 1048576.0)
+            (/ (+ (plist-get s :file-bytes) (plist-get s :view-bytes)) 1048576.0)
+            (plist-get s :samples))))
+
+(provide 'jai-ts-mode-stats)
+;;; jai-ts-mode-stats.el ends here

@@ -20,6 +20,17 @@ Use `jai-ts-mode-tools-mode' to toggle them in the current buffer."
 (defconst jai-ts-mode-tools--directory
   (file-name-directory (or load-file-name buffer-file-name)))
 
+(declare-function jai-ts-mode-stats-report "jai-ts-mode-stats" ())
+
+;;;###autoload
+(defun jai-ts-mode-stats ()
+  "Show Jai source cache use across buffers without indexing new files."
+  (interactive)
+  (let ((load-path (cons jai-ts-mode-tools--directory load-path)))
+    (require 'jai-ts-mode-stats)
+    (let ((report (jai-ts-mode-stats-report)))
+      (with-help-window "*Jai Source Statistics*" (princ report)))))
+
 (declare-function jai-ts-mode-index-warm "jai-ts-mode-index" ())
 (declare-function jai-ts-mode-index-stop "jai-ts-mode-index" ())
 (declare-function jai-ts-mode-completion-at-point "jai-ts-mode-completion" ())
