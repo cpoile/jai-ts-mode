@@ -38,4 +38,22 @@
           (should (equal "app.jai" (file-name-nondirectory
                                     (xref-file-location-file (xref-item-location (car refs)))))))))))
 
+(ert-deftest jai-ts-mode-references-overloads ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "run :: (a: int) {}\nrun :: (s: string) {}\nmain :: () { run(3);\n run(\"x\"); }"))
+    (goto-char 1)
+    (let ((hits (xref-backend-references 'jai-ts-mode "run")))
+      (should (equal '(3) (mapcar (lambda (x) (xref-file-location-line (xref-item-location x))) hits))))))
+
+(ert-deftest jai-ts-mode-references-single-discovery ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"a.jai\"; #load \"b.jai\"; run :: () {}")
+        ("a.jai" . "f :: () { run(); }") ("b.jai" . "g :: () { run(); }"))
+    (goto-char 1) (search-forward "run")
+    (let ((count 0) (fn (symbol-function 'jai-ts-mode-index--discover)))
+      (cl-letf (((symbol-function 'jai-ts-mode-index--discover)
+                 (lambda () (cl-incf count) (funcall fn))))
+        (should (length= (xref-backend-references 'jai-ts-mode "run") 2))
+        (should (= count 1))))))
+
 (provide 'jai-ts-mode-references-test)

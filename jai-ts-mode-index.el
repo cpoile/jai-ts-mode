@@ -347,7 +347,13 @@ Use an absolute local path for custom build layouts."
                   (push target todo))))))))
     (nreverse result)))
 
+(defvar jai-ts-mode-index--graph nil
+  "Application graph shared by a single cross-file lookup.")
+
 (defun jai-ts-mode-index--application ()
+  (or jai-ts-mode-index--graph (jai-ts-mode-index--discover)))
+
+(defun jai-ts-mode-index--discover ()
   "Prefer the configured entry point only when it loads this source."
   (let* ((file buffer-file-name)
          (root (and file jai-ts-mode-entry-file (expand-file-name jai-ts-mode-entry-file)))

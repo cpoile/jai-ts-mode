@@ -64,8 +64,14 @@ needed for parsing or navigation.
   On a qualified name such as =Math.Vector3= it follows the namespace
   import and nested loads.  Multiple definitions appear as xref candidates.
 - =M-?= (=xref-find-references=) finds uses of a local binding in its
-  procedure, respecting nested scopes and shadowing.  Other names use
-  Emacs's default project reference search.
+  procedure, respecting nested scopes and shadowing. For resolved non-local
+  names it checks Jai identifier tokens against the declaration in files
+  connected by =#load= and local Jai files listed by =project.el=. This can
+  take longer in large projects. Set =jai-ts-mode-reference-scope= to
+  =application= to restrict the search to the load graph or to =nil= to
+  delegate non-local references. If no project is available and the default
+  search finds no references, the configured fallback gets a chance to
+  find external importers.
 - =M-,= (=xref-go-back=) returns to the previous location.
 
 For a module named =Foo= the backend looks for =Foo.jai= or
@@ -90,7 +96,7 @@ or overload selection.  Set extra paths explicitly for custom builds.
 The mode adds a buffer-local backend and leaves keybindings unchanged.
 A backend installed ahead of it takes priority.  Set =jai-ts-mode-enable-xref=
 to =nil= before entering the mode to disable it.  To delegate unresolved
-definitions and non-local references, set =jai-ts-mode-xref-fallback-backend=
+definitions and reference searches, set =jai-ts-mode-xref-fallback-backend=
 to another xref backend symbol in a mode hook.
 
 ** Optional source tools
@@ -114,11 +120,17 @@ With =eldoc-mode= enabled, a call shows its signatures and highlights the
 current positional, named or variadic argument. An unambiguous signature
 can also show the comment immediately above its declaration.
 
-The resolver follows concrete annotations, pointers, indexed arrays,
-struct literals, casts, simple local initializers and known return types.
-It skips ambiguous return types. Generic instantiation, generated declarations,
-conditional branches, promoted fields and incomplete syntax can give partial
-results. This is a source index and does not run the Jai type checker.
+The resolver follows concrete annotations, aliases, promoted =using= fields,
+pointers, array elements, struct literals, casts and local initializers.
+It understands simple destructuring of procedure results, named and implicit
+array iterators, and direct polymorphic returns such as =id :: (x: $T) -> T=.
+It uses named arguments and known primitive types to narrow overloads.
+When several return types remain possible it skips member suggestions.
+
+Generated declarations, complex generics, custom iteration, conversions,
+conditional branches and incomplete syntax can give partial results.
+References may miss unresolved receivers and include more than one plausible
+overload. The source index does not run the Jai type checker.
 
 The index follows literal loads and checks nearby parent directories for
 files that load the current source. Set =jai-ts-mode-entry-file= to select
