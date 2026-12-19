@@ -224,6 +224,54 @@
         (should (equal seen '(8388608)))
         (should (= gc-cons-threshold 2147483648))))))
 
+(ert-deftest jai-ts-mode-cache-jump-reuses-base-across-local-edits ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"unit.jai\"; #import \"Lib\"; main :: () { external(); }")
+        ("unit.jai" . "helper :: () {}")
+        ("modules/Lib.jai" . "external :: () {}")
+        ("modules/Extra.jai" . "extra :: () {}"))
+    (let ((jai-ts-mode-index--application-hits 0)
+          (jai-ts-mode-index--application-misses 0))
+      (should (gethash "external" (jai-ts-mode-index-visible)))
+      (should (= 1 jai-ts-mode-index--application-misses))
+      ;; Body and ordinary declaration edits reuse the validated base for app.jai.
+      (goto-char (point-max))
+      (insert "\nadded :: () {}")
+      (let ((visible (jai-ts-mode-index-visible)))
+        (should (gethash "added" visible))
+        (should (gethash "external" visible))
+        (should (= 1 jai-ts-mode-index--application-hits))
+        (should (= 1 jai-ts-mode-index--application-misses)))
+      ;; Sibling buffers cannot reuse app.jai's stale base-public; they must rebuild.
+      (with-current-buffer (find-file-noselect "unit.jai")
+        (should (gethash "added" (jai-ts-mode-index-visible)))
+        (should (= 2 jai-ts-mode-index--application-misses)))
+      ;; Adding an import must invalidate and rebuild the base.
+      (goto-char (point-max))
+      (insert "\n#import \"Extra\";")
+      (should (gethash "extra" (jai-ts-mode-index-visible)))
+      (should (= 3 jai-ts-mode-index--application-misses))
+      ;; Expired TTL with unchanged disk files still validates and reuses the base.
+      (maphash (lambda (_ base) (setf (jai-ts-mode-index--base-expires base) 0))
+               jai-ts-mode-index--applications)
+      (let ((hits jai-ts-mode-index--application-hits))
+        (should (gethash "extra" (jai-ts-mode-index-visible)))
+        (should (= (1+ hits) jai-ts-mode-index--application-hits))))))
+
+(ert-deftest jai-ts-mode-cache-jump-self-import-invalidates ()
+  (jai-ts-mode-test-project
+      '(("modules/Self.jai" . "#import \"Self\"; orig :: 1;"))
+    (let ((jai-ts-mode-index--application-misses 0))
+      (should (gethash "orig" (jai-ts-mode-index-visible)))
+      (should (= 1 jai-ts-mode-index--application-misses))
+      (goto-char (point-min))
+      (search-forward "orig :: 1;")
+      (replace-match "fresh :: 2;")
+      (let ((visible (jai-ts-mode-index-visible)))
+        (should (gethash "fresh" visible))
+        (should-not (gethash "orig" visible))
+        (should (= 2 jai-ts-mode-index--application-misses))))))
+
 (ert-deftest jai-ts-mode-cache-input-interruption ()
   (with-temp-buffer
     (let ((jai-ts-mode-cache--lru nil) (jai-ts-mode-snapshot-limit 1))

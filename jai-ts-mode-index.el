@@ -93,6 +93,12 @@ library directives and arguments passed to parameterized modules."
 
 (defvar jai-ts-mode-index--observed nil
   "When building an application, record versions of imported files here.")
+(defvar jai-ts-mode-index--imported nil
+  "When building an application, record files reached via #import.")
+(defvar jai-ts-mode-index--directories nil
+  "Directory truename cache shared across one traversal.")
+(defvar jai-ts-mode-index--module-dirs-cache nil
+  "Module search directory cache shared across one traversal.")
 
 (defun jai-ts-mode-index--readable-p (file)
   (and (file-regular-p file) (file-readable-p file)))
@@ -105,19 +111,25 @@ library directives and arguments passed to parameterized modules."
                (files
                 (pcase kind
                   ('module
-                   (cl-loop for root in (jai-ts-mode-index-module-dirs dir)
-                            for prefix = (expand-file-name path root)
-                            append (list (concat prefix ".jai")
-                                         (expand-file-name "module.jai" prefix))))
+                   (let ((dirs (if jai-ts-mode-index--module-dirs-cache
+                                   (or (gethash dir jai-ts-mode-index--module-dirs-cache)
+                                       (puthash dir (jai-ts-mode-index-module-dirs dir)
+                                                jai-ts-mode-index--module-dirs-cache))
+                                 (jai-ts-mode-index-module-dirs dir))))
+                     (cl-loop for root in dirs
+                              for prefix = (expand-file-name path root)
+                              append (list (concat prefix ".jai")
+                                           (expand-file-name "module.jai" prefix)))))
                   ('dir (list (expand-file-name "module.jai" base)))
                   (_ (list base)))))
     (seq-find (lambda (file)
                 (unless (file-remote-p file)
-                  (or (jai-ts-mode-index--readable-p file)
-                      ;; A new local module can supersede a fallback.
-                      (when jai-ts-mode-index--observed
-                        (puthash file :missing jai-ts-mode-index--observed)
-                        nil))))
+                  (let ((file-name-handler-alist nil))
+                    (or (jai-ts-mode-index--readable-p file)
+                        ;; A new local module can supersede a fallback.
+                        (when jai-ts-mode-index--observed
+                          (puthash file :missing jai-ts-mode-index--observed)
+                          nil)))))
               files)))
 
 (defcustom jai-ts-mode-entry-file nil
@@ -327,9 +339,21 @@ VALUE is the matching initializer, or :unknown outside a source scan."
 (defvar jai-ts-mode-index--access (make-hash-table :test #'equal))
 (defvar jai-ts-mode-index--next-prune 0)
 
-(defun jai-ts-mode-index--version (file)
+(defun jai-ts-mode-index--buffer-table ()
+  "Map visited file names to live buffers for one validation pass.
+Preserve `get-file-buffer' precedence (first match wins).  Return nil
+on case-insensitive systems so `get-file-buffer' handles casing."
+  (unless (memq system-type '(windows-nt ms-dos cygwin))
+    (let ((table (make-hash-table :test #'equal)))
+      (dolist (buf (buffer-list))
+        (when-let* ((file (buffer-file-name buf)))
+          (unless (gethash file table)
+            (puthash file buf table))))
+      table)))
+
+(defun jai-ts-mode-index--version (file &optional now buffers)
   ;; Evict unused files, never an entire active project at a size boundary.
-  (let ((now (float-time)))
+  (let ((now (or now (float-time))))
     (puthash file now jai-ts-mode-index--access)
     (when (and (> (hash-table-count jai-ts-mode-index--access) 512)
                (> now jai-ts-mode-index--next-prune))
@@ -340,19 +364,28 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                    (remhash path jai-ts-mode-index--files)
                    (remhash path jai-ts-mode-index--edges)))
                jai-ts-mode-index--access)))
-  (if-let* ((buf (get-file-buffer file)))
+  (if-let* ((buf (if buffers (gethash file buffers) (get-file-buffer file))))
       (with-current-buffer buf (cons buf (buffer-chars-modified-tick)))
-    (when-let* ((attrs (file-attributes file)))
-      ;; File attributes describe a leaf symlink itself.  Include the
-      ;; destination so both edits and retargeting invalidate the index.
-      (if (stringp (file-attribute-type attrs))
-          (let ((target (file-truename file)))
-            (if-let* ((buf (find-buffer-visiting target)))
-                (with-current-buffer buf (cons buf (buffer-chars-modified-tick)))
-              (when-let* ((actual (file-attributes target)))
-                (list (file-attribute-modification-time actual)
-                      (file-attribute-size actual) target))))
-        (list (file-attribute-modification-time attrs) (file-attribute-size attrs))))))
+    (let ((file-name-handler-alist
+           (if (or (null file-name-handler-alist) (not (file-remote-p file)))
+               nil file-name-handler-alist)))
+      (when-let* ((attrs (file-attributes file)))
+        ;; File attributes describe a leaf symlink itself.  Include the
+        ;; destination so both edits and retargeting invalidate the index.
+        (if (stringp (file-attribute-type attrs))
+            (let ((target (file-truename file)))
+              (if-let* ((buf (find-buffer-visiting target)))
+                  (with-current-buffer buf (cons buf (buffer-chars-modified-tick)))
+                (when-let* ((actual (file-attributes target)))
+                  (list (file-attribute-modification-time actual)
+                        (file-attribute-size actual)
+                        (file-attribute-modes actual)
+                        (file-attribute-status-change-time actual)
+                        target))))
+          (list (file-attribute-modification-time attrs)
+                (file-attribute-size attrs)
+                (file-attribute-modes attrs)
+                (file-attribute-status-change-time attrs)))))))
 
 (defun jai-ts-mode-index--file (file)
   "Prefer unsaved edits to disk.  Index unopened files without visiting them."
@@ -392,35 +425,61 @@ VALUE is the matching initializer, or :unknown outside a source scan."
 
 (defun jai-ts-mode-index--parents (file)
   "Discover reverse edges in nearby directories without scanning whole trees."
-  (let ((dir (file-name-directory file)) parents)
+  (let* ((local (not (file-remote-p file)))
+         (dir (file-name-directory file))
+         (stops (list "/" (expand-file-name "~/")
+                      (expand-file-name temporary-file-directory)))
+         parents)
     (dotimes (_ 5)
-      (when (and dir (not (member dir (list "/" (expand-file-name "~/")
-                                            (expand-file-name temporary-file-directory)))))
-        (dolist (candidate (directory-files dir t "\\.jai\\'" t))
-          (when (and (not (equal candidate file)) (file-regular-p candidate)
-                     (file-readable-p candidate)
-                     (member file (jai-ts-mode-index--loads candidate)))
-            (push candidate parents)))
-        (setq dir (unless (or (file-exists-p (expand-file-name ".git" dir))
-                              (file-exists-p (expand-file-name "module.jai" dir)))
-                    (file-name-directory (directory-file-name dir))))))
+      (when (and dir (not (member dir stops))
+                 (let ((file-name-handler-alist (if local nil file-name-handler-alist)))
+                   (and (file-accessible-directory-p dir) (file-readable-p dir))))
+        (let ((candidates (let ((file-name-handler-alist (if local nil file-name-handler-alist)))
+                            (directory-files dir t "\\.jai\\'" t))))
+          (dolist (candidate candidates)
+            (when (and (not (equal candidate file))
+                       (let ((file-name-handler-alist (if local nil file-name-handler-alist)))
+                         (and (file-regular-p candidate) (file-readable-p candidate)))
+                       (member file (jai-ts-mode-index--loads candidate)))
+              (push candidate parents))))
+        (setq dir (let ((file-name-handler-alist (if local nil file-name-handler-alist)))
+                    (unless (or (file-exists-p (expand-file-name ".git" dir))
+                                (file-exists-p (expand-file-name "module.jai" dir)))
+                      (file-name-directory (directory-file-name dir)))))))
     parents))
+
+(defun jai-ts-mode-index--dir-truename (dir directories)
+  "Resolve DIR with trailing slash, caching ancestor directories."
+  (or (gethash dir directories)
+      (let* ((clean (directory-file-name dir))
+             (parent (file-name-directory clean)))
+        (puthash dir
+                 (if (or (null parent) (equal parent dir)
+                         (string-match-p "/\\.\\.?\\(?:/\\|\\'\\)" dir)
+                         (file-symlink-p clean))
+                     (file-name-as-directory (file-truename dir))
+                   (concat (jai-ts-mode-index--dir-truename parent directories)
+                           (file-name-nondirectory clean) "/"))
+                 directories))))
 
 (defun jai-ts-mode-index--canonical (file directories)
   "Resolve FILE, sharing parent directory truenames for one load traversal."
-  (if (or (memq system-type '(windows-nt ms-dos cygwin))
-          (not (file-name-absolute-p file)) (file-symlink-p file))
-      (file-truename file)
-    (let ((dir (file-name-directory file)))
-      (concat (or (gethash dir directories)
-                  (puthash dir (file-name-as-directory (file-truename dir)) directories))
+  (let ((file-name-handler-alist
+         (if (or (null file-name-handler-alist) (not (file-remote-p file)))
+             nil file-name-handler-alist)))
+    (if (or (memq system-type '(windows-nt ms-dos cygwin))
+            (not (file-name-absolute-p file)) (file-symlink-p file))
+        (file-truename file)
+      (concat (jai-ts-mode-index--dir-truename (file-name-directory file) directories)
               (file-name-nondirectory file)))))
 
 (defun jai-ts-mode-index--closure (file &optional reverse anonymous-entries)
   "Visit #load edges once.  REVERSE includes verified parent source files.
 Reuse ANONYMOUS-ENTRIES for a root without a visited file."
   (let ((todo (list file)) (seen (make-hash-table :test #'equal))
-        (directories (make-hash-table :test #'equal)) result)
+        (directories (or jai-ts-mode-index--directories
+                         (make-hash-table :test #'equal)))
+        result)
     ;; Only climb from the source and its parents.  A shared dependency
     ;; does not make every other application loading it part of ours.
     (when (and file reverse)
@@ -475,7 +534,9 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
 
 (defun jai-ts-mode-index--imports (entries aliases visited)
   "Resolve open imports and standalone using statements in ENTRIES."
-  (let (result)
+  (let ((seen-modules (make-hash-table :test #'equal))
+        (seen-entries (make-hash-table :test #'eq))
+        result)
     (dolist (entry entries)
       (let* ((filter (jai-ts-mode-entry-using entry))
              (spec (jai-ts-mode-entry-spec entry))
@@ -485,33 +546,45 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
                        entry)))
         (when (and source spec (or filter (null (jai-ts-mode-entry-name entry))))
           (when-let* ((file (jai-ts-mode-index-target source)))
-            (dolist (e (jai-ts-mode-index--exports file visited))
-              (when (jai-ts-mode-index--allowed filter (jai-ts-mode-entry-name e))
-                (push e result)))))))
-    (delete-dups (nreverse result))))
+            (let ((unfiltered (not (consp filter))))
+              (unless (gethash file seen-modules)
+                (when unfiltered (puthash file t seen-modules))
+                (dolist (e (jai-ts-mode-index--exports file visited))
+                  (when (and (not (gethash e seen-entries))
+                             (or unfiltered
+                                 (jai-ts-mode-index--allowed filter (jai-ts-mode-entry-name e))))
+                    (puthash e t seen-entries)
+                    (push e result)))))))))
+    (nreverse result)))
 
 (defvar jai-ts-mode-index--memo nil)
 
 (defun jai-ts-mode-index--exports (file &optional visited)
-  (let ((key (file-truename file)))
+  (let ((key (jai-ts-mode-index--canonical
+              file (or jai-ts-mode-index--directories
+                       (make-hash-table :test #'equal)))))
     (or (gethash key jai-ts-mode-index--memo)
         (unless (member key visited)
-          (puthash key (jai-ts-mode-index--read-exports file visited)
+          (puthash key (jai-ts-mode-index--read-exports file key visited)
                    jai-ts-mode-index--memo)))))
 
-(defun jai-ts-mode-index--read-exports (file &optional visited)
+(defun jai-ts-mode-index--read-exports (file key &optional visited)
   "Follow public imports, stopping cycles on the current path."
-  (let ((key (file-truename file)))
-    (unless (member key visited)
-      (let* ((entries (cl-loop for (_ . items) in (jai-ts-mode-index--closure file)
-                               append (cl-loop for e in items
-                                               when (and (eq (jai-ts-mode-entry-scope e) 'export)
-                                                         (not (eq (car (jai-ts-mode-entry-spec e)) 'load)))
-                                               collect (let ((copy (copy-jai-ts-mode-entry e)))
-                                                         (setf (jai-ts-mode-entry-module copy) file)
-                                                         copy))))
-             (own (seq-filter #'jai-ts-mode-entry-name entries)))
-        (append own (jai-ts-mode-index--imports entries own (cons key visited)))))))
+  (unless (member key visited)
+    (let* ((dirs (or jai-ts-mode-index--directories (make-hash-table :test #'equal)))
+           (closure (jai-ts-mode-index--closure file))
+           (entries (cl-loop for (path . items) in closure
+                             do (when jai-ts-mode-index--imported
+                                  (puthash (jai-ts-mode-index--canonical path dirs)
+                                           t jai-ts-mode-index--imported))
+                             append (cl-loop for e in items
+                                             when (and (eq (jai-ts-mode-entry-scope e) 'export)
+                                                       (not (eq (car (jai-ts-mode-entry-spec e)) 'load)))
+                                             collect (let ((copy (copy-jai-ts-mode-entry e)))
+                                                       (setf (jai-ts-mode-entry-module copy) file)
+                                                       copy))))
+           (own (seq-filter #'jai-ts-mode-entry-name entries)))
+      (append own (jai-ts-mode-index--imports entries own (cons key visited))))))
 
 (defvar jai-ts-mode-index-typing nil
   "Bind non-nil to reuse dependency snapshots for interactive hints.")
@@ -589,6 +662,10 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
   "Return the imported table and shared declarations for NAMESPACE.
 With INCLUDE-CURRENT keep the whole graph in source order for shared use."
   (let ((jai-ts-mode-index--memo (make-hash-table :test #'equal))
+        (jai-ts-mode-index--directories (or jai-ts-mode-index--directories
+                                            (make-hash-table :test #'equal)))
+        (jai-ts-mode-index--module-dirs-cache (or jai-ts-mode-index--module-dirs-cache
+                                                  (make-hash-table :test #'equal)))
         (inside (eq (car-safe namespace) 'inside))
         private shared imported preload others)
     ;; Inside a declaration, resolve private types in its own file.  A nil
@@ -642,7 +719,7 @@ With INCLUDE-CURRENT keep the whole graph in source order for shared use."
 ;; A shared application owns imported and module-level declarations.  Never
 ;; mutate its tables when a file has private names or an edited declaration.
 (cl-defstruct (jai-ts-mode-index--base (:constructor jai-ts-mode-index--make-base))
-  imports public sources aliases expires versions names)
+  imports public sources aliases expires versions names imported)
 (cl-defstruct (jai-ts-mode-index--view (:constructor jai-ts-mode-index--make-view))
   base overlay)
 
@@ -671,31 +748,80 @@ resolution context.  Ordinary private declarations stay in the overlay."
             (jai-ts-mode-index--detect-directory))
           jai-ts-mode-module-path)))
 
-(defun jai-ts-mode-index--unchanged-p (file previous)
+(defun jai-ts-mode-index--dep-signature (entries base)
+  "Return dependency directives and alias-shadowing declarations in ENTRIES."
+  (cons (cl-loop for e in entries
+                 when (jai-ts-mode-entry-spec e)
+                 collect (list (jai-ts-mode-entry-name e)
+                               (jai-ts-mode-entry-spec e)
+                               (jai-ts-mode-entry-using e)
+                               (jai-ts-mode-entry-scope e)))
+        (jai-ts-mode-index--shadowing entries base)))
+
+(defun jai-ts-mode-index--unchanged-p (file previous &optional now buffers)
   "Check FILE against PREVIOUS, including import search precedence."
   (if (eq previous :missing)
-      (not (jai-ts-mode-index--readable-p file))
-    (let ((now (jai-ts-mode-index--version file)))
-      (and (file-readable-p file)
-           (or (equal previous now)
-               ;; A clean buffer opened after the original scan can still
-               ;; share declarations with its on-disk version.
-               (and (bufferp (car now)) (not (bufferp (car previous)))
-                    (with-current-buffer (car now)
-                      (and (not (buffer-modified-p))
-                           (equal (visited-file-modtime) (car previous))))))))))
+      (not (and (file-attributes file) (jai-ts-mode-index--readable-p file)))
+    (let ((now-ver (jai-ts-mode-index--version file now buffers)))
+      (and now-ver
+           (if (bufferp (car now-ver))
+               (and (file-readable-p file)
+                    (or (equal previous now-ver)
+                        ;; A clean buffer opened after the original scan can still
+                        ;; share declarations with its on-disk version.
+                        (and (not (bufferp (car previous)))
+                             (with-current-buffer (car now-ver)
+                               (and (not (buffer-modified-p))
+                                    (equal (visited-file-modtime) (car previous))
+                                    (or (null (nth 4 previous))
+                                        (equal (nth 4 previous)
+                                               (file-truename (buffer-file-name)))))))))
+             (equal previous now-ver))))))
 
-(defun jai-ts-mode-index--fresh-p (base checked)
-  "Validate BASE, reusing versions CHECKED during the current graph walk."
-  (and (< (float-time) (jai-ts-mode-index--base-expires base))
-       (cl-loop for file being the hash-keys of (jai-ts-mode-index--base-versions base)
-                using (hash-values previous)
-                always (or (and previous (equal previous (gethash file checked)))
-                           (jai-ts-mode-index--unchanged-p file previous)))))
+(defun jai-ts-mode-index--fresh-p (base checked &optional current-file current-entries graph-entries)
+  "Validate BASE, reusing versions CHECKED during the current graph walk.
+Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
+  (let* ((file-name-handler-alist nil)
+         (now (float-time))
+         (buffers (jai-ts-mode-index--buffer-table))
+         (dirs (or jai-ts-mode-index--directories (make-hash-table :test #'equal)))
+         (imported (jai-ts-mode-index--base-imported base))
+         (original-pair (and current-file
+                             (not (and imported
+                                       (gethash (jai-ts-mode-index--canonical current-file dirs)
+                                                imported)))
+                             (assoc current-file (jai-ts-mode-index--base-sources base))))
+         (allow-current nil))
+    (when (cl-loop for file being the hash-keys of (jai-ts-mode-index--base-versions base)
+                   using (hash-values previous)
+                   always
+                   (or (and previous (equal previous (gethash file checked)))
+                       (if (and original-pair (equal file current-file))
+                           (progn
+                             (when (null allow-current)
+                               (let ((orig-sig (jai-ts-mode-index--dep-signature
+                                                (cdr original-pair) base)))
+                                 (setq allow-current
+                                       (if (and (equal (jai-ts-mode-index--dep-signature
+                                                        current-entries base)
+                                                       orig-sig)
+                                                (or (eq graph-entries current-entries)
+                                                    (equal (jai-ts-mode-index--dep-signature
+                                                            graph-entries base)
+                                                           orig-sig)))
+                                           t 'no))))
+                             (eq allow-current t))
+                         (jai-ts-mode-index--unchanged-p file previous now buffers))))
+      (setf (jai-ts-mode-index--base-expires base) (+ 3 now))
+      t)))
 
 (defun jai-ts-mode-index--base-for-buffer (entries)
   "Rediscover the load graph and validate every dependency before reuse."
-  (let* ((graph (if buffer-file-name (jai-ts-mode-index--application)
+  (let* ((jai-ts-mode-index--directories (or jai-ts-mode-index--directories
+                                             (make-hash-table :test #'equal)))
+         (jai-ts-mode-index--module-dirs-cache (or jai-ts-mode-index--module-dirs-cache
+                                                   (make-hash-table :test #'equal)))
+         (graph (if buffer-file-name (jai-ts-mode-index--application)
                   (jai-ts-mode-index--closure nil nil entries)))
          (key (and buffer-file-name (jai-ts-mode-index--application-key graph)))
          (old (and key (gethash key jai-ts-mode-index--applications)))
@@ -703,17 +829,20 @@ resolution context.  Ordinary private declarations stay in the overlay."
     (when key
       (dolist (source graph)
         (puthash (car source) (car (gethash (car source) jai-ts-mode-index--files)) checked)))
-    (if (and old (jai-ts-mode-index--fresh-p old checked))
+    (if (and old (jai-ts-mode-index--fresh-p old checked buffer-file-name entries
+                                             (cdr (assoc buffer-file-name graph))))
         (progn (cl-incf jai-ts-mode-index--application-hits) old)
       (cl-incf jai-ts-mode-index--application-misses)
       (let* ((jai-ts-mode-index--graph graph)
              (jai-ts-mode-index--observed checked)
+             (jai-ts-mode-index--imported (make-hash-table :test #'equal))
              ;; The overlay alone promotes the current file's overloads.
              (deps (jai-ts-mode-index--dependencies nil t))
              (public (cdr deps))
              (base (jai-ts-mode-index--make-base
                     :imports (car deps) :public (jai-ts-mode-index--table public)
                     :sources graph :versions jai-ts-mode-index--observed
+                    :imported jai-ts-mode-index--imported
                     :aliases (cl-loop for e in public when (jai-ts-mode-entry-spec e)
                                       collect (jai-ts-mode-entry-name e))
                     :expires (+ 3 (float-time)))))
