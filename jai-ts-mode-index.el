@@ -343,7 +343,16 @@ VALUE is the matching initializer, or :unknown outside a source scan."
   (if-let* ((buf (get-file-buffer file)))
       (with-current-buffer buf (cons buf (buffer-chars-modified-tick)))
     (when-let* ((attrs (file-attributes file)))
-      (list (file-attribute-modification-time attrs) (file-attribute-size attrs)))))
+      ;; File attributes describe a leaf symlink itself.  Include the
+      ;; destination so both edits and retargeting invalidate the index.
+      (if (stringp (file-attribute-type attrs))
+          (let ((target (file-truename file)))
+            (if-let* ((buf (find-buffer-visiting target)))
+                (with-current-buffer buf (cons buf (buffer-chars-modified-tick)))
+              (when-let* ((actual (file-attributes target)))
+                (list (file-attribute-modification-time actual)
+                      (file-attribute-size actual) target))))
+        (list (file-attribute-modification-time attrs) (file-attribute-size attrs))))))
 
 (defun jai-ts-mode-index--file (file)
   "Prefer unsaved edits to disk.  Index unopened files without visiting them."
@@ -356,8 +365,8 @@ VALUE is the matching initializer, or :unknown outside a source scan."
         (cl-incf jai-ts-mode-index--file-misses)
         (jai-ts-mode-index-with-gc
          (let ((entries
-                (if-let* ((buf (get-file-buffer file)))
-                    (with-current-buffer buf (jai-ts-mode-index--scan file))
+                (if (bufferp (car key))
+                    (with-current-buffer (car key) (jai-ts-mode-index--scan file))
                   (with-temp-buffer
                     (insert-file-contents file)
                     (treesit-parser-create 'jai)
@@ -371,7 +380,7 @@ VALUE is the matching initializer, or :unknown outside a source scan."
         (old (gethash file jai-ts-mode-index--edges)))
     (unless (equal key (car old))
       (let ((loads
-             (when (or (get-file-buffer file)
+             (when (or (bufferp (car key))
                        (with-temp-buffer
                          (insert-file-contents file)
                          (search-forward "#load" nil t)))

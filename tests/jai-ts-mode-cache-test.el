@@ -124,7 +124,12 @@
     (should (= 2 (length (jai-ts-mode-index--application))))
     (make-symbolic-link "src/other.jai" "unit.jai" t)
     (should (= 3 (length (jai-ts-mode-index--application))))
-    (should (gethash "two" (jai-ts-mode-index-visible)))))
+    (should (gethash "two" (jai-ts-mode-index-visible)))
+    (write-region "updated :: 3;" nil "src/other.jai" nil 'silent)
+    (should (gethash "updated" (jai-ts-mode-index-visible)))
+    (with-current-buffer (find-file-noselect "src/other.jai")
+      (goto-char 1) (insert "unsaved :: 4;"))
+    (should (gethash "unsaved" (jai-ts-mode-index-visible)))))
 
 (ert-deftest jai-ts-mode-cache-cycle-overload-order ()
   (jai-ts-mode-test-project
