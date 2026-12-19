@@ -7,6 +7,7 @@
 (require 'subr-x)
 (require 'treesit)
 (require 'jai-ts-mode-scope)
+(require 'jai-ts-mode-cache)
 
 (defcustom jai-ts-mode-jai-directory nil
   "Jai installation directory containing modules/.
@@ -418,7 +419,6 @@ Use an absolute local path for custom build layouts."
 
 (defvar jai-ts-mode-index-typing nil
   "Bind non-nil to reuse dependency snapshots for interactive hints.")
-(defvar-local jai-ts-mode-index--snapshots nil)
 (defvar-local jai-ts-mode-index--timer nil)
 
 ;; Retain a typing snapshot only for edits inside one top-level procedure
@@ -474,12 +474,12 @@ Use an absolute local path for custom build layouts."
       (add-hook 'after-change-functions #'jai-ts-mode-index--changed nil t))
     jai-ts-mode-index--current))
 
-(defun jai-ts-mode-index--visiting (&optional modified-only)
-  "Return stable version keys for other buffers or all modified sources."
+(defun jai-ts-mode-index--visiting (&optional include-current)
+  "Return stable version keys for visiting Jai buffers."
   (sort (cl-loop for buf in (buffer-list)
                  for file = (buffer-file-name buf)
                  when (and file (string-suffix-p ".jai" file)
-                           (if modified-only (buffer-modified-p buf) (not (eq buf (current-buffer)))))
+                           (or include-current (not (eq buf (current-buffer)))))
                  collect (list file buf (buffer-chars-modified-tick buf)))
         (lambda (a b) (string< (car a) (car b)))))
 
@@ -598,10 +598,12 @@ resolution context.  Ordinary private declarations stay in the overlay."
          private local)
     (dolist (entry entries)
       (if (eq 'file (jai-ts-mode-entry-scope entry)) (push entry private)
-        (when changed (push entry local))))
-    (when changed
+        (when (or changed (cdr (gethash (jai-ts-mode-entry-name entry) public)))
+          (push entry local))))
+    ;; Put this file's overloads first even if another file warmed the base.
+    (when (or changed local)
       (let ((current (jai-ts-mode-index--table (nreverse local))))
-        (dolist (e original)
+        (dolist (e (and changed original))
           (when-let* ((name (jai-ts-mode-entry-name e)))
             (unless (gethash name current) (puthash name nil current))))
         (maphash
@@ -632,13 +634,13 @@ resolution context.  Ordinary private declarations stay in the overlay."
            (public (jai-ts-mode-index--base-public base))
            (imports (jai-ts-mode-index--base-imports base))
            (overlay (jai-ts-mode-index--view-overlay view))
-           (names (hash-table-keys imports)))
+           (names (hash-table-keys imports)) removed)
       (maphash (lambda (name _) (unless (gethash name imports) (push name names))) public)
       (maphash (lambda (name values)
-                 (cond ((not values) (setq names (delete name names)))
+                 (cond ((not values) (setq removed t))
                        ((not (or (gethash name imports) (gethash name public))) (push name names))))
                overlay)
-      names)))
+      (if removed (cl-delete-if-not (lambda (n) (gethash n overlay t)) names) names))))
 
 (defun jai-ts-mode-index-visible (&optional namespace)
   "Return visible names as a flat table for callers requiring a hash table."
@@ -656,7 +658,9 @@ resolution context.  Ordinary private declarations stay in the overlay."
 (defun jai-ts-mode-index--shadowing (entries others)
   "Include ordinary declarations that can mask import aliases."
   (let ((aliases (if (jai-ts-mode-index--base-p others)
-                     (jai-ts-mode-index--base-aliases others)
+                     (append (cl-loop for e in entries when (jai-ts-mode-entry-spec e)
+                                      collect (jai-ts-mode-entry-name e))
+                             (jai-ts-mode-index--base-aliases others))
                    (cl-loop for e in (append entries others)
                             when (jai-ts-mode-entry-spec e) collect (jai-ts-mode-entry-name e)))))
     (cl-loop for e in entries
@@ -689,11 +693,9 @@ resolution context.  Ordinary private declarations stay in the overlay."
                         (key (jai-ts-mode-index--file-view deps entries))
                         (t (jai-ts-mode-index--overlay deps entries)))))
       (when key
-        (when (> (length jai-ts-mode-index--snapshots) 12)
-          (setq jai-ts-mode-index--snapshots nil))
-        (setf (alist-get namespace jai-ts-mode-index--snapshots nil nil #'equal)
-              (list key (cond (valid (nth 1 old)) (namespace (+ 3 (float-time)))
-                              (t (jai-ts-mode-index--base-expires deps))) deps entries table)))
+        (jai-ts-mode-cache-store
+         namespace (list key (cond (valid (nth 1 old)) (namespace (+ 3 (float-time)))
+                                   (t (jai-ts-mode-index--base-expires deps))) deps entries table)))
       table)))
 
 (defun jai-ts-mode-index--cancel ()
@@ -732,7 +734,8 @@ Pending input interrupts the traversal.  Completed file scans remain cached."
   (remove-hook 'after-change-functions #'jai-ts-mode-index--changed t)
   (remove-hook 'kill-buffer-hook #'jai-ts-mode-index--cancel t)
   (remove-hook 'change-major-mode-hook #'jai-ts-mode-index--cancel t)
-  (setq jai-ts-mode-index--snapshots nil jai-ts-mode-index--current nil
+  (jai-ts-mode-cache-forget)
+  (setq jai-ts-mode-index--current nil
         jai-ts-mode-index--locations nil jai-ts-mode-index--fingerprint nil
         jai-ts-mode-index--body nil))
 

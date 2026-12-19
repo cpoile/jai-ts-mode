@@ -89,6 +89,7 @@ files reported by project.el.  Nil delegates non-local searches."
                   (jai-ts-mode-entry-file entry)
                   (jai-ts-mode-index--graph graph)
                   (jai-ts-mode-references--shared shared)
+                  (jai-ts-mode-cache--transient t)
                   (jai-ts-mode-index-typing t))
               (jai-ts-mode-references--matches name targets))))))))
 

@@ -37,4 +37,48 @@
           (should-not (member "shared" (jai-ts-mode-index-names view)))
           (should (jai-ts-mode-index-get "new" view)))))))
 
+(ert-deftest jai-ts-mode-cache-saved-and-overloaded ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"u.jai\"; f :: (s: string) {}")
+        ("u.jai" . "old :: 1; f :: (a: int) {}"))
+    (let ((jai-ts-mode-index-typing t) (unit (find-file-noselect "u.jai")))
+      (should (gethash "old" (jai-ts-mode-index-visible)))
+      (with-current-buffer unit
+        (should (equal buffer-file-name (jai-ts-mode-entry-file
+                                        (car (gethash "f" (jai-ts-mode-index-visible))))))
+        (goto-char 1) (delete-char 3) (insert "new") (save-buffer))
+      (should-not (gethash "old" (jai-ts-mode-index-visible)))
+      (should (gethash "new" (jai-ts-mode-index-visible))))))
+
+(ert-deftest jai-ts-mode-cache-lru ()
+  (let ((jai-ts-mode-cache--lru nil) (jai-ts-mode-snapshot-limit 2)
+        (jai-ts-mode-cache--timer nil) (noninteractive t))
+    (with-temp-buffer
+      (jai-ts-mode-cache-store nil 'app)
+      (jai-ts-mode-cache-store "M" 'module)
+      (jai-ts-mode-cache-store nil 'app)
+      (let ((other (generate-new-buffer " *jai-lru*")))
+        (unwind-protect
+            (with-current-buffer other
+              (jai-ts-mode-cache-store nil 'other)
+              (should (length= jai-ts-mode-cache--lru 2)))
+          (kill-buffer other)))
+      (should (equal jai-ts-mode-index--snapshots '((nil . app))))
+      (should (length= jai-ts-mode-cache--lru 1))
+      (jai-ts-mode-cache--trim (+ 31 (float-time)))
+      (should-not jai-ts-mode-index--snapshots)
+      (should-not jai-ts-mode-cache--lru)
+      (let ((jai-ts-mode-snapshot-limit 0))
+        (jai-ts-mode-cache-store "disabled" 'unused)
+        (should-not jai-ts-mode-index--snapshots)))))
+
+(ert-deftest jai-ts-mode-cache-private-alias ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#scope_file Lib :: #import \"Lib\"; using Lib;")
+        ("modules/Lib.jai" . "external :: 1;"))
+    (let ((jai-ts-mode-index-typing t))
+      (should (gethash "external" (jai-ts-mode-index-visible)))
+      (goto-char (point-max)) (insert " Lib :: 3;")
+      (should-not (gethash "external" (jai-ts-mode-index-visible))))))
+
 (provide 'jai-ts-mode-cache-test)
