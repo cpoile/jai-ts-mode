@@ -34,9 +34,10 @@
                    if (and (< count limit) (< (- now time) jai-ts-mode-cache--lifetime))
                    do (cl-incf count) and collect item
                    else do (with-current-buffer buffer
-                             (setq jai-ts-mode-index--snapshots
-                                   (assoc-delete-all namespace jai-ts-mode-index--snapshots))
-                             (cl-incf jai-ts-mode-cache--evictions)))))
+                             (when (assoc namespace jai-ts-mode-index--snapshots)
+                               (setq jai-ts-mode-index--snapshots
+                                     (assoc-delete-all namespace jai-ts-mode-index--snapshots))
+                               (cl-incf jai-ts-mode-cache--evictions))))))
   (jai-ts-mode-cache--schedule))
 
 (defcustom jai-ts-mode-snapshot-limit 8

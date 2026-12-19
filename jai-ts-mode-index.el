@@ -600,7 +600,7 @@ resolution context.  Ordinary private declarations stay in the overlay."
 
 (defun jai-ts-mode-index--base-for-buffer (entries)
   "Reuse an application across buffers, never across explicit jumps."
-  (let* ((graph (jai-ts-mode-index--application))
+  (let* ((graph (if buffer-file-name (jai-ts-mode-index--application) (list (cons nil entries))))
          (key (and buffer-file-name (jai-ts-mode-index--application-key graph)))
          (old (and key (gethash key jai-ts-mode-index--applications))))
     (if (and old (< (float-time) (jai-ts-mode-index--base-expires old)))

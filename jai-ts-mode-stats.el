@@ -18,16 +18,16 @@
                      sum (jai-ts-mode-stats--payload item))))
         (t 0)))
 
-(defun jai-ts-mode-stats--records ()
-  "Count declarations exactly and sample up to 512 records for payload size."
+(defun jai-ts-mode-stats--records (&optional sources)
+  "Add cached files to SOURCES and sample up to 512 retained records."
   (let ((count 0) (records 0) (size 0) (samples 0) (next 0))
-    (maphash (lambda (_ data)
-               (cl-incf count (length (cdr data))))
-             jai-ts-mode-index--files)
+    (unless sources (setq sources (make-hash-table :test #'eq)))
+    (maphash (lambda (_ data) (puthash (cdr data) t sources)) jai-ts-mode-index--files)
+    (maphash (lambda (items _) (cl-incf count (length items))) sources)
     (let ((stride (max 1 (ceiling count 512))))
       (maphash
-       (lambda (_ data)
-         (let* ((items (cdr data)) (end (+ records (length items))))
+       (lambda (items _)
+         (let ((end (+ records (length items))))
            (when (< next end)
              (setq items (nthcdr (- next records) items))
              (while items
@@ -36,7 +36,7 @@
                (cl-incf next stride)
                (setq items (nthcdr stride items))))
            (setq records end)))
-       jai-ts-mode-index--files))
+       sources))
     (list count (if (zerop samples) 0 (/ (* count size) samples)) samples)))
 
 (defun jai-ts-mode-stats--table-size (table &optional exports)
@@ -53,14 +53,16 @@
 
 (defun jai-ts-mode-stats-collect ()
   "Return a plist of current global cache statistics.  Do not scan sources."
-  (let* ((records (jai-ts-mode-stats--records))
-         (bases (make-hash-table :test #'eq))
-         (buffers 0) (snapshots 0) (tables 0) (overlays 0))
+  (let ((sources (make-hash-table :test #'eq))
+        (bases (make-hash-table :test #'eq))
+        (buffers 0) (snapshots 0) (tables 0) (overlays 0))
     (dolist (buf (buffer-list))
+      (puthash (buffer-local-value 'jai-ts-mode-index--current buf) t sources)
       (when-let* ((items (buffer-local-value 'jai-ts-mode-index--snapshots buf)))
         (cl-incf buffers)
         (dolist (item items)
           (cl-incf snapshots)
+          (puthash (nth 3 (cdr item)) t sources)
           (let ((view (nth 4 (cdr item))))
             (if (hash-table-p view)
                 (cl-incf tables (jai-ts-mode-stats--table-size view t))
@@ -70,14 +72,17 @@
                 (cl-incf tables (jai-ts-mode-stats--table-size overlay))
                 (unless (gethash base bases)
                   (puthash base t bases)
+                  (dolist (source (jai-ts-mode-index--base-sources base))
+                    (puthash (cdr source) t sources))
                   (cl-incf tables (jai-ts-mode-stats--table-size (jai-ts-mode-index--base-public base)))
                   (cl-incf tables (jai-ts-mode-stats--table-size (jai-ts-mode-index--base-imports base) t)))))))))
-    (list :files (hash-table-count jai-ts-mode-index--files)
-          :edges (hash-table-count jai-ts-mode-index--edges)
-          :records (car records) :samples (nth 2 records)
-          :file-bytes (cadr records) :view-bytes tables
-          :buffers buffers :snapshots snapshots :overrides overlays
-          :applications (hash-table-count bases))))
+    (let ((records (jai-ts-mode-stats--records sources)))
+      (list :files (hash-table-count jai-ts-mode-index--files)
+            :edges (hash-table-count jai-ts-mode-index--edges)
+            :records (car records) :samples (nth 2 records)
+            :file-bytes (cadr records) :view-bytes tables
+            :buffers buffers :snapshots snapshots :overrides overlays
+            :applications (hash-table-count bases)))))
 
 (defun jai-ts-mode-stats-report ()
   "Format the current statistics for a help buffer."

@@ -30,6 +30,19 @@
           (should (string-match-p "Estimated Lisp storage" (jai-ts-mode-stats-report)))
           (should (equal stats (jai-ts-mode-stats-collect))))))))
 
+(ert-deftest jai-ts-mode-stats-buffer-only ()
+  (let ((jai-ts-mode-jai-directory "/nonexistent/") (before (jai-ts-mode-stats-collect))
+        (jai-ts-mode-index-typing t))
+    (with-temp-buffer
+      (insert "foo :: 1;")
+      (delay-mode-hooks (jai-ts-mode))
+      (jai-ts-mode-index-view)
+      (let ((stats (jai-ts-mode-stats-collect)))
+        (should (= (1+ (plist-get before :records)) (plist-get stats :records)))
+        (jai-ts-mode-cache-forget)
+        (should (= (plist-get stats :records)
+                   (plist-get (jai-ts-mode-stats-collect) :records)))))))
+
 (ert-deftest jai-ts-mode-stats-large-cache ()
   (let ((jai-ts-mode-index--files (make-hash-table :test #'equal)))
     (should (equal '(0 0 0) (jai-ts-mode-stats--records)))

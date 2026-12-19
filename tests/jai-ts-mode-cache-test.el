@@ -68,8 +68,9 @@
       (jai-ts-mode-cache--trim (+ 31 (float-time)))
       (should-not jai-ts-mode-index--snapshots)
       (should-not jai-ts-mode-cache--lru)
-      (let ((jai-ts-mode-snapshot-limit 0))
+      (let ((jai-ts-mode-snapshot-limit 0) (jai-ts-mode-cache--evictions 0))
         (jai-ts-mode-cache-store "disabled" 'unused)
+        (should (zerop jai-ts-mode-cache--evictions))
         (should-not jai-ts-mode-index--snapshots)))))
 
 (ert-deftest jai-ts-mode-cache-private-alias ()
