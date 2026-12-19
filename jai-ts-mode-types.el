@@ -47,12 +47,18 @@
            when (equal name (treesit-node-text id t))
            collect (jai-ts-mode-index--entry decl id buffer-file-name 'local)))
 
+(defvar jai-ts-mode-types--views nil
+  "Active namespace-to-view map for resolving declaring modules.")
+
 (defun jai-ts-mode-types--origin (entry namespace)
   "Resolve type names relative to their declaring module."
-  (let ((root (or (jai-ts-mode-entry-module entry)
-                  (pcase (car-safe namespace)
-                    ('module (cdr namespace))
-                    ('inside (nth 1 namespace))))))
+  (let* ((view (or (and jai-ts-mode-types--views (gethash namespace jai-ts-mode-types--views))
+                   (and jai-ts-mode-index-typing
+                        (nth 4 (cdr (assoc namespace jai-ts-mode-index--snapshots))))))
+         (root (or (jai-ts-mode-index-module-of entry view)
+                   (pcase (car-safe namespace)
+                     ('module (cdr namespace))
+                     ('inside (nth 1 namespace))))))
     (when (or root (not (equal buffer-file-name (jai-ts-mode-entry-file entry))))
       (list 'inside root (jai-ts-mode-entry-file entry)))))
 
@@ -64,7 +70,9 @@
           (if (equal (treesit-node-type decl) "procedure_declaration")
               (jai-ts-mode-local-overloads (treesit-node-parent decl) name)
             (list (jai-ts-mode-index--entry decl id buffer-file-name 'local)))))
-    (jai-ts-mode-index-get name (jai-ts-mode-index-view namespace))))
+    (let ((view (jai-ts-mode-index-view namespace)))
+      (when jai-ts-mode-types--views (puthash namespace view jai-ts-mode-types--views))
+      (jai-ts-mode-index-get name view))))
 
 (defvar jai-ts-mode-types--path nil)
 
@@ -79,6 +87,7 @@
 (defun jai-ts-mode-types--aggregate (entry ns indices)
   "Share repeated branches of a promotion graph during a single request."
   (let* ((jai-ts-mode-types--memo (or jai-ts-mode-types--memo (make-hash-table :test #'equal)))
+         (jai-ts-mode-types--views (or jai-ts-mode-types--views (make-hash-table :test #'equal)))
          (key (list (jai-ts-mode-entry-file entry) (jai-ts-mode-entry-pos entry) ns indices
                     (length jai-ts-mode-types--path)))
          (hit (gethash key jai-ts-mode-types--memo 'unknown)))
@@ -114,22 +123,24 @@
 (defun jai-ts-mode-types--resolve (type namespace locals indices)
   "Resolve an explicit TYPE with INDICES subscripts, retaining module context."
   (when type
-    (setq type (replace-regexp-in-string "[ \t\n]" "" type))
-    (while (and (> indices 0)
-                (string-match (rx bos (or (seq "[" (* (not (any "]"))) "]") "*")) type))
-      (setq type (substring type (match-end 0)) indices (1- indices)))
-    (when (string-match (rx bos (* "*") (optional (group (+ (any alnum "_"))) ".")
-                            (group (+ (any alnum "_"))) eos) type)
-      (let* ((alias (match-string 1 type))
-             (name (match-string 2 type))
-             (ns (if (not alias) namespace
-                   (when-let* ((bindings (jai-ts-mode-types--lookup alias namespace locals))
-                               ((length= bindings 1))
-                               (file (jai-ts-mode-index-target (car bindings))))
-                     (cons 'module file))))
-             (entries (and (or (not alias) ns) (jai-ts-mode-types--lookup name ns locals))))
-        (when (length= entries 1)
-          (jai-ts-mode-types--aggregate (car entries) ns indices))))))
+    (let ((jai-ts-mode-types--views (or jai-ts-mode-types--views
+                                        (make-hash-table :test #'equal))))
+      (setq type (replace-regexp-in-string "[ \t\n]" "" type))
+      (while (and (> indices 0)
+                  (string-match (rx bos (or (seq "[" (* (not (any "]"))) "]") "*")) type))
+        (setq type (substring type (match-end 0)) indices (1- indices)))
+      (when (string-match (rx bos (* "*") (optional (group (+ (any alnum "_"))) ".")
+                              (group (+ (any alnum "_"))) eos) type)
+        (let* ((alias (match-string 1 type))
+               (name (match-string 2 type))
+               (ns (if (not alias) namespace
+                     (when-let* ((bindings (jai-ts-mode-types--lookup alias namespace locals))
+                                 ((length= bindings 1))
+                                 (file (jai-ts-mode-index-target (car bindings))))
+                       (cons 'module file))))
+               (entries (and (or (not alias) ns) (jai-ts-mode-types--lookup name ns locals))))
+          (when (length= entries 1)
+            (jai-ts-mode-types--aggregate (car entries) ns indices)))))))
 
 (defun jai-ts-mode-types--iterator (node locals)
   "Return the sequence of a named or implicit element binding at NODE."
@@ -154,7 +165,9 @@
 (defun jai-ts-mode-types--expression (node locals indices depth &optional slot)
   "Return (MEMBERS . NAMESPACE) for NODE, bounding initializer recursion."
   (when (and node (< depth 24))
-    (cl-labels
+    (let ((jai-ts-mode-types--views (or jai-ts-mode-types--views
+                                        (make-hash-table :test #'equal))))
+      (cl-labels
         ((recur (expr &optional subscripts)
            (jai-ts-mode-types--expression expr locals (or subscripts indices) (1+ depth)))
          (field (expr key) (treesit-node-child-by-field-name expr key))
@@ -204,8 +217,10 @@
                (cond
                 ((and (equal (jai-ts-mode-entry-kind entry) "import") (zerop indices))
                  (when-let* ((target (jai-ts-mode-index-target entry))
-                             (module (cons 'module target)))
-                   (cons (apply #'append (hash-table-values (jai-ts-mode-index-visible module))) module)))
+                             (module (cons 'module target))
+                             (table (jai-ts-mode-index-visible module)))
+                   (puthash module table jai-ts-mode-types--views)
+                   (cons (apply #'append (hash-table-values table)) module)))
                 ((jai-ts-mode-entry-type entry)
                  (jai-ts-mode-types--resolve (jai-ts-mode-entry-type entry)
                                              (jai-ts-mode-types--origin entry ns)
@@ -224,7 +239,7 @@
                      (jai-ts-mode-types--expression
                       value (jai-ts-mode-visible-locals value (treesit-node-start value))
                       indices (1+ depth) (unless (cdr values) index)))))
-                ((zerop indices) (jai-ts-mode-types--aggregate entry ns indices)))))))))))
+                ((zerop indices) (jai-ts-mode-types--aggregate entry ns indices))))))))))))
 
 (defun jai-ts-mode-types-at-dot (dot locals)
   "Find the complete receiver ending before DOT, even during error recovery."

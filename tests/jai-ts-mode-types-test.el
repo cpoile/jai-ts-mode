@@ -106,4 +106,36 @@ main :: () { foo :: () -> A {} foo :: (x:int) -> B {} foo().| }")
       (should (equal (if (string-prefix-p "make" source) '("size") '("own"))
                      (jai-ts-mode-test-candidates))))))
 
+(ert-deftest jai-ts-mode-types-shared-file-across-modules ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "A :: #import \"ModA\"; B :: #import \"ModB\"; f :: () { a: A.Wrap; b: B.Wrap; a.p.from_a; b.p.from_b; }")
+        ("modules/ModA/module.jai" . "#load \"../shared.jai\"; Payload :: struct { from_a: int; }")
+        ("modules/ModB/module.jai" . "#load \"../shared.jai\"; Payload :: struct { from_b: int; }")
+        ("modules/shared.jai" . "Wrap :: struct { p: Payload; }"))
+    (goto-char (point-min))
+    (search-forward "from_a")
+    (let ((def-a (xref-backend-definitions 'jai-ts-mode "from_a")))
+      (should (length= def-a 1))
+      (should (string-suffix-p "ModA/module.jai"
+                               (xref-file-location-file (xref-item-location (car def-a))))))
+    (search-forward "from_b")
+    (let ((def-b (xref-backend-definitions 'jai-ts-mode "from_b")))
+      (should (length= def-b 1))
+      (should (string-suffix-p "ModB/module.jai"
+                               (xref-file-location-file (xref-item-location (car def-b))))))))
+
+(ert-deftest jai-ts-mode-types-anonymous-buffer-origin ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "")
+        ("modules/Open.jai" . "T :: struct { first: int; } create :: () -> T {}"))
+    (with-temp-buffer
+      (insert "#import \"Open\"; T :: struct { wrong: int; } main :: () { create().first; }")
+      (delay-mode-hooks (jai-ts-mode))
+      (goto-char (point-min))
+      (search-forward "first")
+      (let ((defs (xref-backend-definitions 'jai-ts-mode "first")))
+        (should (length= defs 1))
+        (should (string-suffix-p "Open.jai"
+                                 (xref-file-location-file (xref-item-location (car defs)))))))))
+
 (provide 'jai-ts-mode-types-test)
