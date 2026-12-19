@@ -3,7 +3,7 @@
 ;;; Code:
 
 (require 'eldoc)
-(require 'jai-ts-mode-index)
+(require 'jai-ts-mode-types)
 
 (defcustom jai-ts-mode-enable-eldoc t
   "Offer call signatures through Eldoc in new Jai buffers."
@@ -99,7 +99,7 @@ Use delimiter state even when an unfinished call parses as an ERROR."
                      when (equal name (treesit-node-text id t))
                      collect (jai-ts-mode-index--entry decl id buffer-file-name 'local)))))
     (seq-filter (lambda (e) (equal (jai-ts-mode-entry-kind e) "procedure_declaration"))
-                (if (or local matches) matches (jai-ts-mode-index-lookup name callee)))))
+                (if (or local matches) matches (jai-ts-mode-types-lookup name callee)))))
 
 (defun jai-ts-mode-eldoc (callback &rest _ignored)
   "Send the enclosing Jai call's signatures and documentation to CALLBACK."

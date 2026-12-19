@@ -1,0 +1,51 @@
+;;; jai-ts-mode-types-test.el --- Concrete members -*- lexical-binding: t; -*-
+(require 'jai-ts-mode-completion-test)
+
+(ert-deftest jai-ts-mode-types-receivers ()
+  (dolist (expr '("v." "v.x" "p.pos." "p.pos.x" "(v)." "P.{}.pos." "make().pos."
+                  "ptr." "items[0]." "literal." "copy." "converted." "made.pos."))
+    (with-temp-buffer
+      (insert "V :: struct { x, y: float; } P :: struct { pos: V; }
+make :: () -> P { return .{}; }
+main :: (v: V, p: P, ptr: *V, items: []V) {
+literal := V.{}; copy := literal; converted := cast(*V) ptr; made := make(); "
+              expr "| }")
+      (delay-mode-hooks (jai-ts-mode))
+      (ert-info (expr) (should (member "x" (jai-ts-mode-test-candidates)))))))
+
+(ert-deftest jai-ts-mode-types-imports ()
+  (dolist (expr '("M.make().pos." "p.pos." "v." "M.V.{}." "M.V."))
+    (jai-ts-mode-test-project
+        `(("main.jai" . ,(concat "M :: #import \"Lib\"; V :: struct { wrong: int; }
+main :: (p: M.P, v: M.V) { " expr "| }"))
+          ("modules/Lib.jai" . "V :: struct { x: int; } P :: struct { pos: V; } make :: () -> P {}"))
+      (ert-info (expr) (should (equal '("x") (jai-ts-mode-test-candidates)))))))
+
+(ert-deftest jai-ts-mode-types-enum ()
+  (with-temp-buffer
+    (insert "Color :: enum { Red; Green :: 2; } main :: () { Color.| }")
+    (delay-mode-hooks (jai-ts-mode))
+    (should (equal (sort (jai-ts-mode-test-candidates) #'string<) '("Green" "Red")))))
+
+(ert-deftest jai-ts-mode-types-ambiguous ()
+  (dolist (expr '("make()." "items." "missing.V." "unknown."))
+    (with-temp-buffer
+      (insert "V :: struct { x: int; } make :: () -> V {} make :: (x: int) -> int {}
+main :: (items: []V) { " expr "| }")
+      (delay-mode-hooks (jai-ts-mode))
+      (should-not (jai-ts-mode-test-candidates)))))
+
+(ert-deftest jai-ts-mode-types-navigation-and-eldoc ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"Lib\"; main :: (v: M.V) { v.run(1); }")
+        ("modules/Lib.jai" . "V :: struct {\n    run :: (n: int) {}\n}"))
+    (goto-char 1) (search-forward "run")
+    (let* ((items (xref-backend-definitions 'jai-ts-mode "run"))
+           (loc (xref-item-location (car items))) doc)
+      (should (= (xref-file-location-line loc) 2))
+      (should (= (xref-file-location-column loc) 4))
+      (forward-char)
+      (jai-ts-mode-eldoc (lambda (s) (setq doc s)))
+      (should (equal doc "run :: (n: int)")))))
+
+(provide 'jai-ts-mode-types-test)

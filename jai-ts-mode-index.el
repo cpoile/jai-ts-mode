@@ -96,7 +96,7 @@ Use an absolute local path for custom build layouts."
   :group 'jai-ts)
 
 (cl-defstruct (jai-ts-mode-entry (:constructor jai-ts-mode-entry-create))
-  name kind file pos line column summary scope spec using parameters result doc)
+  name kind file pos line column summary scope spec using parameters result doc type (members :unknown))
 
 (defvar jai-ts-mode-index--files (make-hash-table :test #'equal))
 (defvar jai-ts-mode-index--edges (make-hash-table :test #'equal))
@@ -170,6 +170,10 @@ Use an absolute local path for custom build layouts."
        :column (- (point) (line-beginning-position))
        :summary (buffer-substring-no-properties (line-beginning-position) (line-end-position))
        :scope scope :spec spec :using using
+       :type (or (treesit-node-text (treesit-node-child-by-field-name node "type") t)
+                 (when-let* ((value (treesit-node-child-by-field-name node "value"))
+                             ((member (treesit-node-type value) '("struct_literal" "cast_expression"))))
+                   (treesit-node-text (treesit-node-child-by-field-name value "type") t)))
        :parameters (and proc (jai-ts-mode-index--parameters proc))
        :result (and proc (treesit-node-text (treesit-node-child-by-field-name proc "result") t))
        :doc (and proc (jai-ts-mode-index--doc node))))))
@@ -468,15 +472,6 @@ Pending input interrupts the traversal.  Completed file scans remain cached."
                    (while-no-input
                      (condition-case nil (jai-ts-mode-index-visible) (file-error nil)))))))
            (current-buffer)))))
-
-(defun jai-ts-mode-index-lookup (name &optional node)
-  "Look up NAME at NODE, respecting explicit qualification."
-  (if (and node (equal (treesit-node-field-name node) "member"))
-      (when-let* ((object (treesit-node-child (treesit-node-parent node) 0 t))
-                  ((not (treesit-node-eq object node)))
-                  ((not (jai-ts-mode-local-occurrences object))))
-        (gethash name (jai-ts-mode-index-visible (treesit-node-text object t))))
-    (gethash name (jai-ts-mode-index-visible))))
 
 (provide 'jai-ts-mode-index)
 ;;; jai-ts-mode-index.el ends here

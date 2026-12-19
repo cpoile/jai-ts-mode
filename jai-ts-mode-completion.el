@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: MIT
 ;;; Code:
 
-(require 'jai-ts-mode-index)
+(require 'jai-ts-mode-types)
 
 (defcustom jai-ts-mode-enable-completion t
   "Offer completion at point in new Jai buffers."
@@ -78,16 +78,8 @@
   (let* ((node (treesit-node-at (max (point-min) (1- end)) 'jai))
          (locals (jai-ts-mode-visible-locals node start))
          (member (eq (char-before start) ?.))
-         (receiver (and member
-                        (progn (goto-char (1- start))
-                               (let ((last (point)))
-                                 (skip-syntax-backward "w_")
-                                 (unless (eq (char-before) ?.)
-                                   (buffer-substring-no-properties (point) last))))))
-         (table (cond
-                 ((not member) (jai-ts-mode-index-visible))
-                 ((and receiver (not (string-empty-p receiver)) (not (assoc receiver locals)))
-                  (jai-ts-mode-index-visible receiver))))
+         (table (if member (jai-ts-mode-types-at-dot (1- start) locals)
+                  (jai-ts-mode-index-visible)))
          (names (when table (hash-table-keys table))))
     (unless member
       (dolist (local locals)

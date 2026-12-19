@@ -13,7 +13,7 @@
 (require 'treesit)
 (require 'xref)
 
-(require 'jai-ts-mode-index)
+(require 'jai-ts-mode-types)
 
 (defvar-local jai-ts-mode-xref-fallback-backend nil
   "Optional xref backend for unresolved definitions and non-local references.
@@ -84,7 +84,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
   (if-let* ((spec (and node (jai-ts-mode-source-directive node))))
       (when-let* ((file (jai-ts-mode-index-resolve spec (jai-ts-mode-index-directory))))
         (list (jai-ts-mode-xref--entry file)))
-    (mapcar #'jai-ts-mode-xref--source-item (jai-ts-mode-index-lookup name node))))
+    (mapcar #'jai-ts-mode-xref--source-item (jai-ts-mode-types-lookup name node))))
 
 (cl-defmethod xref-backend-identifier-at-point ((_backend (eql jai-ts-mode)))
   (when-let* ((node (jai-ts-mode-xref--node)))
