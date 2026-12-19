@@ -535,43 +535,571 @@ on case-insensitive systems so `get-file-buffer' handles casing."
                 (file-attribute-modes attrs)
                 (file-attribute-status-change-time attrs)))))))
 
+(defconst jai-ts-mode-index--fast-syntax-table
+  (let ((table (make-syntax-table)))
+    (modify-syntax-entry ?\" "\"" table)
+    (modify-syntax-entry ?\\ "\\" table)
+    (modify-syntax-entry ?_ "w" table)
+    (modify-syntax-entry ?/ ". 124b" table)
+    (modify-syntax-entry ?* ". 23n" table)
+    (modify-syntax-entry ?\n "> b" table)
+    (modify-syntax-entry ?\^m "> b" table)
+    table)
+  "Minimal Jai syntax table for fast top-level scanning of unopened files.")
+
+(defconst jai-ts-mode-index--fast-keywords
+  '("using" "if" "ifx" "for" "while" "defer" "return"
+    "struct" "enum" "enum_flags" "union" "case" "else"
+    "inline" "no_inline" "true" "false" "null")
+  "Keywords that cannot start an identifier declaration.")
+
+(defsubst jai-ts-mode-index--fast-ws ()
+  (forward-comment (point-max)))
+
+(defsubst jai-ts-mode-index--fast-balanced (limit)
+  (let ((end (condition-case nil (scan-lists (point) 1 0) (scan-error nil))))
+    (unless (and end (<= end limit))
+      (throw 'jai-fast-fallback :fallback))
+    (goto-char end)))
+
+(defun jai-ts-mode-index--fast-string (limit)
+  "Read a double-quoted literal at point within LIMIT, or fall back."
+  (unless (eq (char-after) ?\") (throw 'jai-fast-fallback :fallback))
+  (let ((start (point))
+        (end (condition-case nil (scan-sexps (point) 1) (scan-error nil))))
+    (unless (and end (<= end limit) (> (- end start) 2))
+      (throw 'jai-fast-fallback :fallback))
+    (goto-char end)
+    (buffer-substring-no-properties (1+ start) (1- end))))
+
+(defun jai-ts-mode-index--fast-skip-notes (limit)
+  "Skip trailing `@Note` annotations within LIMIT."
+  (while (progn (jai-ts-mode-index--fast-ws)
+                (and (< (point) limit) (eq (char-after) ?@)))
+    (forward-char 1)
+    (let ((start (point)))
+      (skip-chars-forward "A-Za-z0-9_")
+      (when (= start (point))
+        (if (eq (char-after) ?\()
+            (jai-ts-mode-index--fast-balanced limit)
+          (throw 'jai-fast-fallback :fallback)))
+      (when (and (< (point) limit) (eq (char-after) ?\())
+        (jai-ts-mode-index--fast-balanced limit)))))
+
+(defun jai-ts-mode-index--fast-skip-stmt (limit &optional check-colon)
+  "Skip expression/type up to `;` at nesting depth 0 within LIMIT.
+When CHECK-COLON is non-nil, return `colon' if a top-level `:' appears
+before `=', or `var' otherwise."
+  (let ((saw-eq nil) (result 'var))
+    (while (progn
+             (jai-ts-mode-index--fast-ws)
+             (when (>= (point) limit) (throw 'jai-fast-fallback :fallback))
+             (let ((c (char-after)))
+               (cond
+                ((eq c ?\;) (forward-char 1) nil)
+                ((memq c '(?\( ?\[)) (jai-ts-mode-index--fast-balanced limit) t)
+                ((eq c ?\{)
+                 (if (eq result 'colon)
+                     (throw 'jai-fast-fallback :fallback)
+                   (jai-ts-mode-index--fast-balanced limit)
+                   (jai-ts-mode-index--fast-ws)
+                   ;; A `}'-terminated literal/procedure can omit `;' in Jai;
+                   ;; only continue if `;' follows directly, otherwise fall back.
+                   (if (and (< (point) limit) (eq (char-after) ?\;))
+                       (progn (forward-char 1) nil)
+                     (throw 'jai-fast-fallback :fallback))))
+                ((eq c ?\")
+                 (let ((end (condition-case nil (scan-sexps (point) 1) (scan-error nil))))
+                   (unless (and end (<= end limit)) (throw 'jai-fast-fallback :fallback))
+                   (goto-char end))
+                 t)
+                ((memq c '(?\) ?\] ?\})) (throw 'jai-fast-fallback :fallback))
+                ((and check-colon (not saw-eq) (eq c ?=))
+                 (setq saw-eq t) (forward-char 1) t)
+                ((and check-colon (not saw-eq) (eq c ?:))
+                 (setq result 'colon) (forward-char 1) t)
+                (t
+                 (if (zerop (skip-chars-forward
+                             (if (and check-colon (not saw-eq)) "^;()[]{}\"/=:" "^;()[]{}\"/")
+                             limit))
+                     (if (and (eq (char-after) ?/)
+                              (memq (char-after (1+ (point))) '(?/ ?*)))
+                         t
+                       (forward-char 1) t)
+                   t))))))
+    result))
+
+(defun jai-ts-mode-index--fast-import (limit)
+  "Parse `#load' or `#import' at point within LIMIT.  Return (KIND PATH) or nil."
+  (cond
+   ((looking-at "#load\\_>")
+    (goto-char (match-end 0))
+    (jai-ts-mode-index--fast-ws)
+    (let ((path (jai-ts-mode-index--fast-string limit)))
+      (jai-ts-mode-index--fast-ws)
+      (unless (eq (char-after) ?\;) (throw 'jai-fast-fallback :fallback))
+      (forward-char 1)
+      (list 'load path)))
+   ((looking-at "#import\\_>")
+    (goto-char (match-end 0))
+    (let (mods)
+      (while (progn (jai-ts-mode-index--fast-ws) (eq (char-after) ?,))
+        (forward-char 1)
+        (jai-ts-mode-index--fast-ws)
+        (let ((ms (point)))
+          (skip-chars-forward "A-Za-z0-9_")
+          (when (= ms (point)) (throw 'jai-fast-fallback :fallback))
+          (push (buffer-substring-no-properties ms (point)) mods)))
+      (jai-ts-mode-index--fast-ws)
+      (let ((path (jai-ts-mode-index--fast-string limit))
+            (kind (cond ((member "string" mods) nil)
+                        ((member "file" mods) 'file)
+                        ((member "dir" mods) 'dir)
+                        (t 'module))))
+        (jai-ts-mode-index--fast-ws)
+        (when (eq (char-after) ?\()
+          (jai-ts-mode-index--fast-balanced limit)
+          (jai-ts-mode-index--fast-ws))
+        (when (eq (char-after) ?\()
+          (jai-ts-mode-index--fast-balanced limit)
+          (jai-ts-mode-index--fast-ws))
+        (unless (eq (char-after) ?\;) (throw 'jai-fast-fallback :fallback))
+        (forward-char 1)
+        (when kind (list kind path)))))
+   (t (throw 'jai-fast-fallback :fallback))))
+
+(defun jai-ts-mode-index--fast-skip-proc (limit)
+  "After procedure `(params)', skip returns, directives, notes and body."
+  (let ((header-start (point)) (done nil))
+    (while (not done)
+      (jai-ts-mode-index--fast-ws)
+      (when (>= (point) limit) (throw 'jai-fast-fallback :fallback))
+      (let ((c (char-after)))
+        (cond
+         ((eq c ?\{)
+          ;; Reject inline aggregate return types whose `{' precedes the body.
+          (when (> (point) header-start)
+            (let ((brace-pos (point)))
+              (save-excursion
+                (goto-char header-start)
+                (when (re-search-forward
+                       "\\_<\\(?:struct\\|enum\\|enum_flags\\|union\\)\\_>"
+                       brace-pos t)
+                  (throw 'jai-fast-fallback :fallback)))))
+          (jai-ts-mode-index--fast-balanced limit)
+          (jai-ts-mode-index--fast-skip-notes limit)
+          (when (and (< (point) limit) (eq (char-after) ?\;)) (forward-char 1))
+          (setq done t))
+         ((eq c ?\;)
+          (forward-char 1)
+          (setq done t))
+         ((memq c '(?\( ?\[))
+          (jai-ts-mode-index--fast-balanced limit))
+         ((eq c ?\")
+          (let ((end (condition-case nil (scan-sexps (point) 1) (scan-error nil))))
+            (unless (and end (<= end limit)) (throw 'jai-fast-fallback :fallback))
+            (goto-char end)))
+         ((eq c ?#)
+          (if (looking-at "#\\(?:modify\\|body_text\\|run\\|type\\)\\_>")
+              (throw 'jai-fast-fallback :fallback)
+            (forward-char 1)
+            (skip-chars-forward "A-Za-z0-9_")))
+         ((memq c '(?\) ?\] ?\}))
+          (throw 'jai-fast-fallback :fallback))
+         (t
+          (if (zerop (skip-chars-forward "^;{}()[]\"#/" limit))
+              (if (and (eq (char-after) ?/)
+                       (memq (char-after (1+ (point))) '(?/ ?*)))
+                  nil
+                (forward-char 1)))))))))
+
+(defun jai-ts-mode-index--fast-proc-from-params (limit)
+  "Validate and skip a procedure declaration starting at `(' within LIMIT."
+  (let* ((pstart (point))
+         (after-paren (condition-case nil (scan-lists pstart 1 0)
+                        (scan-error nil))))
+    (unless (and after-paren (<= after-paren limit))
+      (throw 'jai-fast-fallback :fallback))
+    (when (save-excursion
+            (goto-char (1+ pstart))
+            (jai-ts-mode-index--fast-ws)
+            (< (point) (1- after-paren)))
+      (save-excursion
+        (goto-char (1+ pstart))
+        (unless (re-search-forward "[:=]" (1- after-paren) t)
+          (throw 'jai-fast-fallback :fallback))))
+    (goto-char after-paren)
+    (jai-ts-mode-index--fast-ws)
+    (let ((next (char-after)))
+      (unless (or (eq next ?\{)
+                  (and (eq next ?-) (eq (char-after (1+ (point))) ?>))
+                  (and (eq next ?#)
+                       (looking-at "#\\(?:foreign\\|intrinsic\\|c_call\\|compiler\\|no_context\\|deprecated\\|expand\\|symmetric\\|elsewhere\\|runtime_support\\|must\\|dump\\)\\_>")))
+        (throw 'jai-fast-fallback :fallback)))
+    (jai-ts-mode-index--fast-skip-proc limit)))
+
+(defun jai-ts-mode-index--fast-skip-aggregate (limit)
+  "After `struct', `union' or `enum', skip header, `{...}' body and notes."
+  (let ((done nil))
+    (while (not done)
+      (jai-ts-mode-index--fast-ws)
+      (when (>= (point) limit) (throw 'jai-fast-fallback :fallback))
+      (let ((c (char-after)))
+        (cond
+         ((eq c ?\{)
+          (jai-ts-mode-index--fast-balanced limit)
+          (jai-ts-mode-index--fast-skip-notes limit)
+          (when (and (< (point) limit) (eq (char-after) ?\;)) (forward-char 1))
+          (setq done t))
+         ((memq c '(?\( ?\[))
+          (jai-ts-mode-index--fast-balanced limit))
+         ((eq c ?#)
+          (if (looking-at "#\\(?:modify\\|body_text\\)\\_>")
+              (throw 'jai-fast-fallback :fallback)
+            (forward-char 1)
+            (skip-chars-forward "A-Za-z0-9_")))
+         ((memq c '(?\; ?\) ?\] ?\} ?\" ?= ?:))
+          (throw 'jai-fast-fallback :fallback))
+         (t
+          (if (zerop (skip-chars-forward "^;{}()[]\"#/=:" limit))
+              (if (and (eq (char-after) ?/)
+                       (memq (char-after (1+ (point))) '(?/ ?*)))
+                  nil
+                (forward-char 1)))))))))
+
+(defun jai-ts-mode-index--fast-using-prefix (limit)
+  "Parse optional `,only(...)' or `,except(...)' after `using'."
+  (jai-ts-mode-index--fast-ws)
+  (if (not (eq (char-after) ?,)) t
+    (forward-char 1)
+    (jai-ts-mode-index--fast-ws)
+    (unless (looking-at "\\(only\\|except\\)\\_>") (throw 'jai-fast-fallback :fallback))
+    (let ((mode (match-string-no-properties 1)) items)
+      (goto-char (match-end 0))
+      (jai-ts-mode-index--fast-ws)
+      (unless (eq (char-after) ?\() (throw 'jai-fast-fallback :fallback))
+      (let ((end (condition-case nil (scan-lists (point) 1 0) (scan-error nil))))
+        (unless (and end (<= end limit)) (throw 'jai-fast-fallback :fallback))
+        (forward-char 1)
+        (let ((inner-end (1- end)))
+          (while (progn (jai-ts-mode-index--fast-ws) (< (point) inner-end))
+            (let ((is (point)))
+              (skip-chars-forward "A-Za-z0-9_")
+              (when (= is (point)) (throw 'jai-fast-fallback :fallback))
+              (push (buffer-substring-no-properties is (point)) items))
+            (jai-ts-mode-index--fast-ws)
+            (when (and (< (point) inner-end) (eq (char-after) ?,))
+              (forward-char 1))))
+        (goto-char end))
+      (cons mode (nreverse items)))))
+
+(defun jai-ts-mode-index--fast-decl (file limit scope using entries-cell)
+  "Scan a single top-level declaration or import at point."
+  (let ((c (char-after)))
+    (cond
+     ((eq c ?#)
+      (if (looking-at "#\\(?:load\\|import\\)\\_>")
+          (let* ((pos (point))
+                 (spec (jai-ts-mode-index--fast-import limit)))
+            (when spec
+              (push (jai-ts-mode-entry-create
+                     :name nil :kind "import" :file file :pos pos
+                     :line :unknown :scope scope :spec spec :using using)
+                    (car entries-cell))))
+        (throw 'jai-fast-fallback :fallback)))
+     ((or (and (>= c ?a) (<= c ?z))
+          (and (>= c ?A) (<= c ?Z))
+          (eq c ?_))
+      (let ((id-start (point)))
+        (skip-chars-forward "A-Za-z0-9_")
+        (let ((name (buffer-substring-no-properties id-start (point))))
+          (when (member name jai-ts-mode-index--fast-keywords)
+            (throw 'jai-fast-fallback :fallback))
+          (jai-ts-mode-index--fast-ws)
+          (cond
+           ((and using (eq (char-after) ?\;))
+            (forward-char 1)
+            (push (jai-ts-mode-entry-create
+                   :name nil :kind "import" :file file :pos id-start
+                   :line :unknown :scope scope :spec (list 'using name) :using using)
+                  (car entries-cell)))
+           ((not (eq (char-after) ?:))
+            (throw 'jai-fast-fallback :fallback))
+           (t
+            (forward-char 1)
+            (if (eq (char-after) ?:)
+                ;; `::` constant / proc / struct / union / enum / import alias
+                (progn
+                  (forward-char 1)
+                  (jai-ts-mode-index--fast-ws)
+                  (let ((c2 (char-after)))
+                    (cond
+                     ((eq c2 ?\()
+                      (jai-ts-mode-index--fast-proc-from-params limit)
+                      (push (jai-ts-mode-entry-create
+                             :name name :kind "procedure_declaration" :file file :pos id-start
+                             :line :unknown :scope scope :spec nil :using using)
+                            (car entries-cell)))
+                     ((and (eq c2 ?s) (looking-at "struct\\_>"))
+                      (goto-char (match-end 0))
+                      (jai-ts-mode-index--fast-skip-aggregate limit)
+                      (push (jai-ts-mode-entry-create
+                             :name name :kind "struct_declaration" :file file :pos id-start
+                             :line :unknown :scope scope :spec nil :using using)
+                            (car entries-cell)))
+                     ((and (eq c2 ?u) (looking-at "union\\_>"))
+                      (goto-char (match-end 0))
+                      (jai-ts-mode-index--fast-skip-aggregate limit)
+                      (push (jai-ts-mode-entry-create
+                             :name name :kind "struct_declaration" :file file :pos id-start
+                             :line :unknown :scope scope :spec nil :using using)
+                            (car entries-cell)))
+                     ((and (eq c2 ?e) (looking-at "enum\\(?:_flags\\)?\\_>"))
+                      (goto-char (match-end 0))
+                      (jai-ts-mode-index--fast-skip-aggregate limit)
+                      (push (jai-ts-mode-entry-create
+                             :name name :kind "enum_declaration" :file file :pos id-start
+                             :line :unknown :scope scope :spec nil :using using)
+                            (car entries-cell)))
+                     ((and (memq c2 '(?i ?n)) (looking-at "\\(?:inline\\|no_inline\\)\\_>"))
+                      (goto-char (match-end 0))
+                      (jai-ts-mode-index--fast-ws)
+                      (unless (eq (char-after) ?\() (throw 'jai-fast-fallback :fallback))
+                      (jai-ts-mode-index--fast-proc-from-params limit)
+                      (push (jai-ts-mode-entry-create
+                             :name name :kind "procedure_declaration" :file file :pos id-start
+                             :line :unknown :scope scope :spec nil :using using)
+                            (car entries-cell)))
+                     ((eq c2 ?#)
+                      (cond
+                       ((looking-at "#import\\_>")
+                        (let ((spec (jai-ts-mode-index--fast-import limit)))
+                          (push (jai-ts-mode-entry-create
+                                 :name name :kind (if spec "import" "const_declaration")
+                                 :file file :pos id-start
+                                 :line :unknown :scope scope :spec spec :using using)
+                                (car entries-cell))))
+                       ((looking-at "#type\\_>")
+                        (let ((rhs-start (point)))
+                          (jai-ts-mode-index--fast-skip-stmt limit)
+                          (let ((rhs-end (point)))
+                            (save-excursion
+                              (goto-char rhs-start)
+                              (when (re-search-forward
+                                     "\\(?:\n\\|\\_<\\(?:struct\\|enum\\|enum_flags\\|union\\)\\_>\\)"
+                                     rhs-end t)
+                                (throw 'jai-fast-fallback :fallback)))))
+                        (push (jai-ts-mode-entry-create
+                               :name name :kind "const_declaration" :file file :pos id-start
+                               :line :unknown :scope scope :spec nil :using using)
+                              (car entries-cell)))
+                       (t (throw 'jai-fast-fallback :fallback))))
+                     (t
+                      (let ((rhs-start (point)))
+                        (jai-ts-mode-index--fast-skip-stmt limit)
+                        (let ((rhs-end (point)))
+                          (save-excursion
+                            (goto-char rhs-start)
+                            (when (re-search-forward
+                                   "\\(?:#import\\|#load\\|=>\\|\\_<\\(?:struct\\|enum\\|enum_flags\\|union\\)\\_>\\)"
+                                   rhs-end t)
+                              (throw 'jai-fast-fallback :fallback))))
+                        (push (jai-ts-mode-entry-create
+                               :name name :kind "const_declaration" :file file :pos id-start
+                               :line :unknown :scope scope :spec nil :using using)
+                              (car entries-cell)))))))
+              ;; `:` or `:=` or typed constant `x : T : v;`
+              (let* ((rhs-start (point))
+                     (form (jai-ts-mode-index--fast-skip-stmt limit t))
+                     (rhs-end (point)))
+                (save-excursion
+                  (goto-char rhs-start)
+                  (when (or (re-search-forward
+                             "\\(?:#import\\|#load\\|\\_<\\(?:struct\\|enum\\|enum_flags\\|union\\)\\_>\\)"
+                             rhs-end t)
+                            (and (eq form 'colon)
+                                 (progn (goto-char rhs-start)
+                                        (search-forward "->" rhs-end t))))
+                    (throw 'jai-fast-fallback :fallback)))
+                (push (jai-ts-mode-entry-create
+                       :name name
+                       :kind (if (eq form 'colon) "const_declaration" "variable_declaration")
+                       :file file :pos id-start
+                       :line :unknown :scope scope :spec nil :using using)
+                      (car entries-cell)))))))))
+     (t (throw 'jai-fast-fallback :fallback)))))
+
+(defun jai-ts-mode-index--fast-static-if (file limit scope entries-cell)
+  "Scan `#if cond { ... } [else [#if cond] { ... }]' within LIMIT."
+  (let ((cond-start (point)) (found-brace nil))
+    (while (not found-brace)
+      (jai-ts-mode-index--fast-ws)
+      (when (>= (point) limit) (throw 'jai-fast-fallback :fallback))
+      (let ((c (char-after)))
+        (cond
+         ((eq c ?\{)
+          ;; Reject struct literals `.{' and single-statement consequences.
+          (when (eq (char-before) ?.) (throw 'jai-fast-fallback :fallback))
+          (let ((brace-pos (point)))
+            (save-excursion
+              (goto-char cond-start)
+              (when (re-search-forward
+                     "\\_<\\(?:then\\|if\\|ifx\\|for\\|while\\|defer\\|case\\|struct\\|enum\\|enum_flags\\|union\\|using\\)\\_>"
+                     brace-pos t)
+                (throw 'jai-fast-fallback :fallback))))
+          (setq found-brace t))
+         ((memq c '(?\; ?\} ?\) ?\] ?: ?#)) (throw 'jai-fast-fallback :fallback))
+         ((memq c '(?\( ?\[)) (jai-ts-mode-index--fast-balanced limit))
+         ((eq c ?\") (jai-ts-mode-index--fast-string limit))
+         (t
+          (if (zerop (skip-chars-forward "^;{}()[]\"/:#" limit))
+              (if (and (eq (char-after) ?/)
+                       (memq (char-after (1+ (point))) '(?/ ?*)))
+                  nil
+                (forward-char 1)))))))
+    (let ((block-end (condition-case nil (scan-lists (point) 1 0) (scan-error nil))))
+      (unless (and block-end (<= block-end limit)) (throw 'jai-fast-fallback :fallback))
+      (forward-char 1)
+      (jai-ts-mode-index--fast-range file (1- block-end) scope entries-cell)
+      (goto-char block-end))
+    (jai-ts-mode-index--fast-ws)
+    (when (and (< (point) limit) (eq (char-after) ?e) (looking-at "else\\_>"))
+      (goto-char (match-end 0))
+      (jai-ts-mode-index--fast-ws)
+      (cond
+       ((eq (char-after) ?\{)
+        (let ((block-end (condition-case nil (scan-lists (point) 1 0) (scan-error nil))))
+          (unless (and block-end (<= block-end limit)) (throw 'jai-fast-fallback :fallback))
+          (forward-char 1)
+          (jai-ts-mode-index--fast-range file (1- block-end) scope entries-cell)
+          (goto-char block-end)))
+       ((and (eq (char-after) ?#) (looking-at "#if\\_>"))
+        (goto-char (match-end 0))
+        (jai-ts-mode-index--fast-static-if file limit scope entries-cell))
+       (t (throw 'jai-fast-fallback :fallback))))))
+
+(defun jai-ts-mode-index--fast-range (file limit scope entries-cell)
+  "Scan top-level statements up to LIMIT with visibility SCOPE."
+  (while (progn (jai-ts-mode-index--fast-ws) (< (point) limit))
+    (let ((c (char-after)))
+      (cond
+       ((eq c ?\;) (forward-char 1))
+       ((eq c ?\{)
+        (let ((block-end (condition-case nil (scan-lists (point) 1 0) (scan-error nil))))
+          (unless (and block-end (<= block-end limit)) (throw 'jai-fast-fallback :fallback))
+          (forward-char 1)
+          (jai-ts-mode-index--fast-range file (1- block-end) scope entries-cell)
+          (goto-char block-end)))
+       ((eq c ?#)
+        (cond
+         ((looking-at "#scope_\\(file\\|module\\|export\\)\\_>")
+          (let ((s (match-string-no-properties 1)))
+            (goto-char (match-end 0))
+            (setq scope (cond ((equal s "file") 'file)
+                              ((equal s "module") 'module)
+                              (t 'export)))
+            (jai-ts-mode-index--fast-ws)
+            (when (and (< (point) limit) (eq (char-after) ?\;)) (forward-char 1))))
+         ((looking-at "#\\(?:load\\|import\\)\\_>")
+          (jai-ts-mode-index--fast-decl file limit scope nil entries-cell))
+         ((looking-at "#if\\_>")
+          (goto-char (match-end 0))
+          (jai-ts-mode-index--fast-static-if file limit scope entries-cell))
+         ((looking-at "#assert\\_>")
+          (goto-char (match-end 0))
+          (jai-ts-mode-index--fast-skip-stmt limit))
+         ((looking-at "#module_parameters\\_>")
+          (goto-char (match-end 0))
+          (jai-ts-mode-index--fast-ws)
+          (when (eq (char-after) ?\()
+            (jai-ts-mode-index--fast-balanced limit)
+            (jai-ts-mode-index--fast-ws))
+          (when (eq (char-after) ?\()
+            (jai-ts-mode-index--fast-balanced limit)
+            (jai-ts-mode-index--fast-ws))
+          (unless (eq (char-after) ?\;) (throw 'jai-fast-fallback :fallback))
+          (forward-char 1))
+         (t (throw 'jai-fast-fallback :fallback))))
+       ((and (eq c ?u) (looking-at "using\\_>"))
+        (goto-char (match-end 0))
+        (let ((filter (jai-ts-mode-index--fast-using-prefix limit)))
+          (jai-ts-mode-index--fast-ws)
+          (jai-ts-mode-index--fast-decl file limit scope filter entries-cell)))
+       (t
+        (jai-ts-mode-index--fast-decl file limit scope nil entries-cell))))))
+
+(defun jai-ts-mode-index--fast-scan (file)
+  "Scan top-level declarations in the current buffer without Tree-sitter.
+Return a list of lightweight entries, or `:fallback' if any construct
+requires full Tree-sitter parsing."
+  (save-match-data
+    (let ((case-fold-search nil))
+      (with-syntax-table jai-ts-mode-index--fast-syntax-table
+        (save-restriction
+          (widen)
+          (goto-char (point-min))
+          (if (re-search-forward "#\\(?:string\\|asm\\)\\_>" nil t)
+              :fallback
+            (goto-char (point-min))
+            (let ((cell (list nil)))
+              (if (eq 'ok (catch 'jai-fast-fallback
+                            (jai-ts-mode-index--fast-range file (point-max) 'export cell)
+                            'ok))
+                  (nreverse (car cell))
+                :fallback))))))))
+
 (defvar jai-ts-mode-index--scratch nil
-  "Cell (BUFFER . PARSER) lazily populated for scanning unopened files.")
+  "Vector [READ-BUF TS-BUF TS-PARSER] lazily populated for scanning unopened files.")
 
 (defmacro jai-ts-mode-index--with-scratch (&rest body)
-  "Reuse one hidden scratch buffer and parser lazily across BODY."
+  "Reuse hidden scratch buffers and parser lazily across BODY."
   (declare (indent 0) (debug t))
   (let ((owned (make-symbol "owned"))
-        (cell (make-symbol "cell")))
+        (state (make-symbol "state")))
     `(let* ((,owned (not jai-ts-mode-index--scratch))
-            (,cell (if ,owned (cons nil nil) jai-ts-mode-index--scratch))
-            (jai-ts-mode-index--scratch ,cell))
+            (,state (if ,owned (vector nil nil nil) jai-ts-mode-index--scratch))
+            (jai-ts-mode-index--scratch ,state))
        (unwind-protect
            (progn ,@body)
-         (when (and ,owned (buffer-live-p (car ,cell)))
-           (kill-buffer (car ,cell)))))))
+         (when ,owned
+           (when (buffer-live-p (aref ,state 0)) (kill-buffer (aref ,state 0)))
+           (when (buffer-live-p (aref ,state 1)) (kill-buffer (aref ,state 1))))))))
 
 (defun jai-ts-mode-index--scan-disk (file)
-  "Read and scan unopened FILE using a lazily created scratch parser."
+  "Read and scan unopened FILE, using Tree-sitter only on fallback."
   (let ((file-name-handler-alist
          (if (or (null file-name-handler-alist) (not (file-remote-p file)))
              nil file-name-handler-alist)))
-    (if-let* ((cell jai-ts-mode-index--scratch))
+    (if-let* ((state jai-ts-mode-index--scratch))
         (progn
-          (unless (and (buffer-live-p (car cell)) (cdr cell))
-            (when (buffer-live-p (car cell)) (kill-buffer (car cell)))
-            (let ((buf (generate-new-buffer " *jai-ts-index*" t)))
-              (setcar cell buf)
-              (setcdr cell (with-current-buffer buf (treesit-parser-create 'jai)))))
-          (let ((buf (car cell)) (parser (cdr cell))
+          (unless (buffer-live-p (aref state 0))
+            (aset state 0 (generate-new-buffer " *jai-ts-scan*" t)))
+          (let ((read-buf (aref state 0))
                 (jai-ts-mode-index--scratch nil))
-            (with-current-buffer buf
+            (with-current-buffer read-buf
               (erase-buffer)
               (insert-file-contents file)
-              (jai-ts-mode-index--scan file parser t))))
+              (let ((fast (jai-ts-mode-index--fast-scan file)))
+                (if (not (eq fast :fallback))
+                    fast
+                  (unless (and (buffer-live-p (aref state 1)) (aref state 2))
+                    (when (buffer-live-p (aref state 1)) (kill-buffer (aref state 1)))
+                    (aset state 1 nil)
+                    (aset state 2 nil)
+                    (let ((ts-buf (generate-new-buffer " *jai-ts-index*" t)))
+                      (aset state 1 ts-buf)
+                      (aset state 2 (with-current-buffer ts-buf (treesit-parser-create 'jai)))))
+                  (let ((ts-buf (aref state 1)) (parser (aref state 2)))
+                    (with-current-buffer ts-buf
+                      (erase-buffer)
+                      (insert-buffer-substring read-buf)
+                      (jai-ts-mode-index--scan file parser t))))))))
       (with-temp-buffer
         (insert-file-contents file)
-        (jai-ts-mode-index--scan file (treesit-parser-create 'jai) t)))))
+        (let ((fast (jai-ts-mode-index--fast-scan file)))
+          (if (not (eq fast :fallback))
+              fast
+            (jai-ts-mode-index--scan file (treesit-parser-create 'jai) t)))))))
 
 (defun jai-ts-mode-index--file (file)
   "Prefer unsaved edits to disk.  Index unopened files without visiting them."

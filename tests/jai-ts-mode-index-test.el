@@ -147,5 +147,44 @@
       (setf (nth 1 (cdr (assoc "Lib" jai-ts-mode-index--snapshots))) 0)
       (should (gethash "new_name" (jai-ts-mode-index-visible "Lib"))))))
 
+(ert-deftest jai-ts-mode-index-fast-scan-matches-treesit ()
+  (let ((sig (lambda (e)
+               (list (jai-ts-mode-entry-name e) (jai-ts-mode-entry-kind e)
+                     (jai-ts-mode-entry-pos e) (jai-ts-mode-entry-scope e)
+                     (jai-ts-mode-entry-spec e) (jai-ts-mode-entry-using e)))))
+    ;; Standard constructs must stay on the fast path and match Tree-sitter exactly.
+    (dolist (source
+             (list
+              "#scope_export\nFoo :: struct { x: int; }\nbar :: (a: int) -> int { return a; } @PrintLike\n"
+              "#scope_module\nRATE : float64 : 1.0 / 60.0;\ncount: int = 3;\n#scope_file\n#import \"Basic\";\n"
+              "using,only(a, b) Lib :: #import \"Stuff\";\nusing Lib;\n#if OS == .MACOS { mac :: 1; } else { other :: 2; }\n"
+              "U :: union { a: int; b: float; }\nE :: enum u8 { A; B; }\nF :: #type () -> void;\n"
+              "#module_parameters(FLAG := true);\n#assert(true);\n"
+              "iNLINE :: (a: int) -> int { return a; }\nx :: iNLINE(1);\n"))
+      (with-temp-buffer
+        (insert source)
+        (let* ((fast (jai-ts-mode-index--fast-scan "test.jai"))
+               (parser (treesit-parser-create 'jai))
+               (ts (jai-ts-mode-index--scan "test.jai" parser t)))
+          (should-not (eq fast :fallback))
+          (should (equal (mapcar sig fast) (mapcar sig ts))))))
+    ;; Edge constructs must fall back cleanly instead of producing a mismatch.
+    (dolist (source
+             (list
+              "s :: #string END\n}\nEND\nx :: 1;\n"
+              "H :: struct (N: int) #modify { return true; } { a: [N] int; }\n"
+              "explicit: ((x: int) -> int) : (x: int) -> int { return x; }\nalias :: explicit;\n"
+              "A, B :: 1, 2;\n"
+              "x :: () -> struct { f: int; } { y := 1; }\n"
+              "x := () { y := 1; }\nz :: 2;\n"
+              "x :: #type struct { a: int; }\ny :: 1;\n"
+              "cb : (a: int) -> result: int;\n"
+              "x :: inline (1 + 2);\n"
+              "#if A == Foo.{}\n    #scope_file;\nB :: 1;\n"
+              "#if A == .X\n  if B { C :: 1; }\n"))
+      (with-temp-buffer
+        (insert source)
+        (should (eq :fallback (jai-ts-mode-index--fast-scan "test.jai")))))))
+
 (provide 'jai-ts-mode-index-test)
 ;;; jai-ts-mode-index-test.el ends here
