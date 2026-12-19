@@ -96,4 +96,14 @@ main :: () { foo :: () -> A {} foo :: (x:int) -> B {} foo().| }")
         ("modules/factory.jai" . "make :: (x: int) -> T {}"))
     (should (equal '("first") (jai-ts-mode-test-candidates)))))
 
+(ert-deftest jai-ts-mode-types-preload-in-sibling ()
+  (dolist (source '("make :: () -> *Type_Info {}"
+                    "Type_Info :: struct { own: int; } make :: () -> *Type_Info {}"))
+    (jai-ts-mode-test-project
+        `(("app.jai" . "#load \"factory.jai\"; main :: () { make().| }")
+          ("factory.jai" . ,source)
+          ("sdk/modules/Preload.jai" . "Type_Info :: struct { size: int; }"))
+      (should (equal (if (string-prefix-p "make" source) '("size") '("own"))
+                     (jai-ts-mode-test-candidates))))))
+
 (provide 'jai-ts-mode-types-test)
