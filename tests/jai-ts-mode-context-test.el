@@ -21,12 +21,27 @@ f :: () { c: M.Color; c = .Re|; }")
 
 (ert-deftest jai-ts-mode-context-enum-rejects-unrelated-types ()
   (dolist (source '("v: S = .|;" "s = .|;" "v := .|;" "v: Missing = .|;"
-                    "v: *Color = .|;" "ptr = .|;" "call(c = .|);" "{ c: int; c = .|; }"))
+                    "v: *Color = .|;" "ptr = .|;" "global_ptr = .|;" "s.ptr = .|;"
+                    "call(c = .|);" "{ c: int; c = .|; }"))
     (with-temp-buffer
-      (insert "Color :: enum { Red; } Red :: 1; S :: struct { Red :: 2; }
+      (insert "Color :: enum { Red; } Red :: 1; global_ptr: *Color;
+S :: struct { Red :: 2; ptr: *Color; }
 f :: (c: Color, s: S, ptr: *Color) { " source " }")
       (delay-mode-hooks (jai-ts-mode))
       (ert-info (source) (should-not (jai-ts-mode-test-candidates))))))
+
+(ert-deftest jai-ts-mode-context-enum-incomplete-statements ()
+  (dolist (source '("c = .|; print(c); }" "v: Color = .|; print(c); }"
+                    "return .|; print(c); }" "if (c == .|" "print(c != .|"
+                    "return .|" "tmp := 0; return .|"))
+    (with-temp-buffer
+      (insert "Color :: enum { Red; } f :: (c: Color) -> Color { " source)
+      (delay-mode-hooks (jai-ts-mode))
+      (ert-info (source) (should (equal (jai-ts-mode-test-candidates) '("Red"))))))
+  (with-temp-buffer
+    (insert "Color :: enum { Red; } f :: (c: Color) { call(c = .|")
+    (delay-mode-hooks (jai-ts-mode))
+    (should-not (jai-ts-mode-test-candidates))))
 
 (ert-deftest jai-ts-mode-context-enum-navigation ()
   (jai-ts-mode-test-project

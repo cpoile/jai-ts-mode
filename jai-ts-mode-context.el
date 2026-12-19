@@ -20,23 +20,57 @@
       (setq prev (treesit-node-prev-sibling prev)))
     prev))
 
-(defun jai-ts-mode-context--type (type locals)
-  "Resolve the explicit TYPE in LOCALS, without pointer dereferencing."
-  (when (and type (not (string-prefix-p "*" (treesit-node-text type t))))
-    (jai-ts-mode-types--resolve (treesit-node-text type t) nil locals 0)))
+(defun jai-ts-mode-context--type (type locals &optional namespace)
+  "Resolve TYPE in LOCALS and NAMESPACE, without pointer dereferencing."
+  (when (and type (not (string-prefix-p "*" type)))
+    (jai-ts-mode-types--resolve type namespace locals 0)))
+
+(defun jai-ts-mode-context--operand (lhs locals)
+  "Prefer the declared type of LHS to its implicitly dereferenced members."
+  (let* ((jai-ts-mode-types--views (or jai-ts-mode-types--views
+                                      (make-hash-table :test #'equal)))
+         (member (treesit-node-child-by-field-name lhs "member"))
+         (base (when member
+                 (jai-ts-mode-types--expression
+                  (treesit-node-child-by-field-name lhs "object") locals 0 0)))
+         (entries
+          (cond
+           (member
+            (let ((name (treesit-node-text member t)))
+              (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) (car base))))
+           ((equal (treesit-node-type lhs) "identifier")
+            (jai-ts-mode-types--lookup (treesit-node-text lhs t) nil locals)))))
+    (if-let* (((length= entries 1))
+              (entry (jai-ts-mode-index-hydrate (car entries)))
+              (type (jai-ts-mode-entry-type entry)))
+        (jai-ts-mode-context--type type (jai-ts-mode-types--locals entry)
+                                   (jai-ts-mode-types--origin entry (cdr base)))
+      (jai-ts-mode-types--expression lhs locals 0 0))))
+
+(defun jai-ts-mode-context--signature (expr)
+  "Find the signature enclosing EXPR, even in an unfinished procedure."
+  (if-let* ((owner (jai-ts-mode--procedure expr)))
+      (jai-ts-mode-index-child owner "procedure")
+    ;; Without a closing brace the signature and statements can be siblings.
+    (when-let* ((err (treesit-parent-until expr (rx bos "ERROR" eos) t)))
+      (cl-loop with signature
+               for node in (treesit-node-children err t)
+               while (< (treesit-node-start node) (treesit-node-start expr))
+               when (equal (treesit-node-type node) "procedure")
+               do (setq signature node)
+               finally return signature))))
 
 (defun jai-ts-mode-context--return (expr)
   "Resolve a single return type in its signature's lexical scope."
-  (when-let* ((owner (jai-ts-mode--procedure expr))
-              (proc (jai-ts-mode-index-child owner "procedure"))
+  (when-let* ((proc (jai-ts-mode-context--signature expr))
               (result (treesit-node-child-by-field-name proc "result"))
               (types (seq-remove (lambda (n) (treesit-node-check n 'extra))
                                  (treesit-node-children result t)))
               ((length= types 1))
               (type (car types)))
     (jai-ts-mode-context--type
-     (if (equal (treesit-node-type type) "named_return")
-         (treesit-node-child-by-field-name type "type") type)
+     (treesit-node-text (if (equal (treesit-node-type type) "named_return")
+                            (treesit-node-child-by-field-name type "type") type) t)
      (jai-ts-mode-visible-locals result (treesit-node-start result)))))
 
 (defun jai-ts-mode-context-expected (expr locals)
@@ -50,18 +84,15 @@ Use the same neighboring syntax tokens as for a completed literal."
      ((and (member owner '("variable_declaration" "const_declaration" "ERROR"))
            (member (treesit-node-type op) '("=" ":"))
            (equal (treesit-node-type lhs) "types"))
-      (jai-ts-mode-context--type lhs locals))
+      (jai-ts-mode-context--type (treesit-node-text lhs t) locals))
      ((and (member owner '("assignment_statement" "binary_expression" "ERROR"))
            (member (treesit-node-type op) '("=" "==" "!="))
            lhs
            ;; Do not infer from a named argument or multi-assignment.
-           (not (member (treesit-node-type (jai-ts-mode-context--previous lhs))
-                        '("(" ","))))
-      (if-let* (((equal (treesit-node-type lhs) "identifier"))
-                (id (cdr (assoc (treesit-node-text lhs t) locals)))
-                (type (treesit-node-child-by-field-name (treesit-node-parent id) "type")))
-          (jai-ts-mode-context--type type (jai-ts-mode-visible-locals id (treesit-node-start id)))
-        (jai-ts-mode-types--expression lhs locals 0 0)))
+           (not (and (equal (treesit-node-type op) "=")
+                     (member (treesit-node-type (jai-ts-mode-context--previous lhs))
+                             '("(" ",")))))
+      (jai-ts-mode-context--operand lhs locals))
      ((and (member owner '("return_statement" "ERROR"))
            (equal (treesit-node-type op) "return"))
       (jai-ts-mode-context--return expr)))))
@@ -83,18 +114,15 @@ Use the same neighboring syntax tokens as for a completed literal."
 
 (defun jai-ts-mode-context-at-dot (dot locals)
   "Return contextual or explicit member candidates at DOT in LOCALS."
-  (let* ((token (treesit-node-at dot 'jai))
-         (expr (treesit-node-parent token)))
-    (cond
-     ((jai-ts-mode-context--literal-p expr)
-      (jai-ts-mode-index--table (jai-ts-mode-context--members expr locals)))
-     ((equal (treesit-node-type expr) "ERROR")
-      ;; In "return .;" the error node contains just the dot.
-      (let ((members (jai-ts-mode-context--members
-                      (if (= 1 (treesit-node-child-count expr)) expr token) locals)))
-        (if members (jai-ts-mode-index--table members)
-          (jai-ts-mode-types-at-dot dot locals))))
-     (t (jai-ts-mode-types-at-dot dot locals)))))
+  (let* ((expr (treesit-node-at dot 'jai))
+         (parent (treesit-node-parent expr)))
+    ;; A bare dot can absorb the following statement, e.g. ".; print(c)".
+    ;; Find the outer expression starting at DOT to recover its operator.
+    (while (and parent (= dot (treesit-node-start parent)))
+      (setq expr parent parent (treesit-node-parent expr)))
+    (if-let* ((members (jai-ts-mode-context--members expr locals)))
+        (jai-ts-mode-index--table members)
+      (jai-ts-mode-types-at-dot dot locals))))
 
 (provide 'jai-ts-mode-context)
 ;;; jai-ts-mode-context.el ends here
