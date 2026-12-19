@@ -25,19 +25,20 @@
     (should-not (gethash "Hidden" (jai-ts-mode-index-visible)))))
 
 (ert-deftest jai-ts-mode-index-empty-export-diamonds ()
-  (let* ((depth 7)
-         (imports (lambda (i) (format "#import \"X%d\"; #import \"Y%d\";" i i)))
-         (files (cl-loop for i from 1 to depth append
-                         (cl-loop for name in '("X" "Y")
-                                  collect (cons (format "modules/%s%d.jai" name i)
-                                                (if (= i depth) "#scope_module hidden :: 1;"
-                                                  (funcall imports (1+ i)))))))
-         (reads 0) (orig (symbol-function 'jai-ts-mode-index--read-exports)))
-    (jai-ts-mode-test-project (cons (cons "app.jai" (funcall imports 1)) files)
-      (cl-letf (((symbol-function 'jai-ts-mode-index--read-exports)
-                 (lambda (&rest args) (cl-incf reads) (apply orig args))))
-        (should-not (gethash "hidden" (jai-ts-mode-index-visible)))
-        (should (= reads (* depth 2)))))))
+  (dolist (leaf '("#scope_module hidden :: 1;" "#import \"Root\";"))
+    (let* ((depth 7)
+           (imports (lambda (i) (format "#import \"X%d\"; #import \"Y%d\";" i i)))
+           (files (cl-loop for i from 1 to depth append
+                           (cl-loop for name in '("X" "Y")
+                                    collect (cons (format "modules/%s%d.jai" name i)
+                                                  (if (= i depth) leaf (funcall imports (1+ i)))))))
+           (reads 0) (orig (symbol-function 'jai-ts-mode-index--read-exports)))
+      (jai-ts-mode-test-project
+          (append `(("app.jai" . "#import \"Root\";") ("modules/Root.jai" . ,(funcall imports 1))) files)
+        (cl-letf (((symbol-function 'jai-ts-mode-index--read-exports)
+                   (lambda (&rest args) (cl-incf reads) (apply orig args))))
+          (should-not (gethash "hidden" (jai-ts-mode-index-visible)))
+          (should (= reads (1+ (* depth 2)))))))))
 
 (ert-deftest jai-ts-mode-index-cyclic-import-filters ()
   (dolist (source '("#import \"B\"; using,only(y) A :: #import \"A\";"

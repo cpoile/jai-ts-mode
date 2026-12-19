@@ -1087,27 +1087,40 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
   (make-hash-table :test #'eq :weakness 'key)
   "Map namespace hash tables to their file-to-module-root tables.")
 
+(defun jai-ts-mode-index--cut-path (visited stop)
+  "Limit memoization on the current path to the lifetime of STOP.
+STOP is a tail of VISITED at a back edge.  A second path to the same
+module may reuse its partial exports while that ancestor is still active."
+  (while (not (eq visited stop))
+    (let* ((key (pop visited)) (old (gethash key jai-ts-mode-index--memo)))
+      ;; For multiple back edges, keep the innermost blocking ancestor.
+      (when (or (not (eq (car-safe old) :cut)) (> (length stop) (length (cadr old))))
+        (puthash key (list :cut stop) jai-ts-mode-index--memo)))))
+
 (defun jai-ts-mode-index--exports (file &optional visited)
   (let* ((key (jai-ts-mode-index--canonical
                file (or jai-ts-mode-index--directories
                         (make-hash-table :test #'equal))))
-         (cached (gethash key jai-ts-mode-index--memo :absent)))
+         (cached (gethash key jai-ts-mode-index--memo :absent))
+         (cut (and (eq (car-safe cached) :cut) (cadr cached)))
+         (cycle (member key visited)))
     ;; Nil is a valid result.  Rewalking diamonds of empty modules can
     ;; otherwise take exponential time.
     (prog1
         (cond
-         ((member key visited)
-          ;; The branch ending at this back edge has seen only part of
-          ;; its ancestors' exports.  Never publish those partial answers.
-          (cl-loop for ancestor in visited until (equal ancestor key)
-                   do (puthash ancestor :partial jai-ts-mode-index--memo))
-          nil)
-         ((not (eq cached :absent)) cached)
-         (t (let ((result (jai-ts-mode-index--read-exports file key visited)))
-              (if (eq :partial (gethash key jai-ts-mode-index--memo))
-                  (remhash key jai-ts-mode-index--memo)
-                (puthash key result jai-ts-mode-index--memo))
-              result)))
+         (cycle (jai-ts-mode-index--cut-path visited cycle) nil)
+         ((and cut (eq cut (member (car cut) visited)))
+          (jai-ts-mode-index--cut-path visited cut)
+          (cddr cached))
+         ((and (not cut) (not (eq cached :absent))) cached)
+         (t
+          (when cut (remhash key jai-ts-mode-index--memo))
+          (let* ((result (jai-ts-mode-index--read-exports file key visited))
+                 (marker (gethash key jai-ts-mode-index--memo)))
+            (if (eq (car-safe marker) :cut)
+                (setcdr (cdr marker) result)
+              (puthash key result jai-ts-mode-index--memo))
+            result)))
       (jai-ts-mode-index--observe-alias file))))
 
 (defun jai-ts-mode-index--read-exports (file key &optional visited)
