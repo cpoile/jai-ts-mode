@@ -509,36 +509,64 @@ When LIGHT is non-nil, omit detail fields and hydrate them on demand."
 (defvar jai-ts-mode-index--access (make-hash-table :test #'equal))
 (defvar jai-ts-mode-index--next-prune 0)
 
+(defvar jai-ts-mode-index--buffers nil
+  "Visiting buffers shared during one dependency traversal.")
+
+(defun jai-ts-mode-index--visited-truename (buf)
+  "Expand the home abbreviation in BUF's recorded truename."
+  (when-let* ((true (buffer-local-value 'buffer-file-truename buf)))
+    (if (string-prefix-p "~" true) (expand-file-name true) true)))
+
 (defun jai-ts-mode-index--buffer-table ()
-  "Map visited file names to live buffers for one validation pass.
-Preserve `get-file-buffer' precedence (first match wins).  Return nil
-on case-insensitive systems so `get-file-buffer' handles casing."
-  (unless (memq system-type '(windows-nt ms-dos cygwin))
-    (let ((table (make-hash-table :test #'equal)))
-      (dolist (buf (buffer-list))
-        (when-let* ((file (buffer-file-name buf)))
-          (unless (gethash file table)
-            (puthash file buf table))))
-      table)))
+  "Index buffers by exact name and visited truename, in buffer order.
+Truenames follow symlinks without conflating distinct hard links."
+  (let ((names (make-hash-table :test #'equal))
+        (targets (make-hash-table :test #'equal)))
+    (dolist (buf (buffer-list))
+      (when-let* ((file (buffer-file-name buf)))
+        (unless (gethash file names)
+          (puthash file buf names))
+        (when-let* ((target (jai-ts-mode-index--visited-truename buf)))
+          (unless (gethash target targets)
+            (puthash target buf targets)))))
+    (cons names targets)))
+
+(defun jai-ts-mode-index--buffer-version (file buf)
+  "Return BUF's version for FILE unless its visiting path was retargeted.
+Keep unsaved text for the exact path even after a symlink change."
+  (when buf
+    (with-current-buffer buf
+      (when (or (null buffer-file-truename)
+                (and (buffer-modified-p) (equal file buffer-file-name))
+                (equal (jai-ts-mode-index--visited-truename buf)
+                       (jai-ts-mode-index--canonical buffer-file-name jai-ts-mode-index--directories)))
+        (cons buf (buffer-chars-modified-tick))))))
 
 (defun jai-ts-mode-index--disk-version (file &optional visit-target)
-  "Return FILE's disk identity, optionally honoring a visited symlink target."
+  "Return FILE's disk identity, optionally honoring a visited alias."
   (let* ((file-name-handler-alist
           (if (or (null file-name-handler-alist) (not (file-remote-p file)))
               nil file-name-handler-alist))
          (attrs (file-attributes file))
          (target (and attrs (stringp (file-attribute-type attrs))
                       (file-truename file))))
-    (if-let* ((buf (and target visit-target (find-buffer-visiting target))))
-        (with-current-buffer buf (cons buf (buffer-chars-modified-tick)))
-      (when-let* ((actual (if target (file-attributes target) attrs)))
-        (list (file-attribute-modification-time actual)
-              (file-attribute-size actual)
-              (file-attribute-modes actual)
-              (file-attribute-status-change-time actual)
-              target)))))
+    (or (when visit-target
+          (let* ((key (or target (jai-ts-mode-index--canonical file jai-ts-mode-index--directories t)))
+                 ;; A standalone hydration check needs only one lookup.
+                 (buf (if jai-ts-mode-index--buffers
+                          (gethash key (cdr jai-ts-mode-index--buffers))
+                        (cl-loop for b in (buffer-list)
+                                 when (equal key (jai-ts-mode-index--visited-truename b))
+                                 return b))))
+            (jai-ts-mode-index--buffer-version file buf)))
+        (when-let* ((actual (if target (file-attributes target) attrs)))
+          (list (file-attribute-modification-time actual)
+                (file-attribute-size actual)
+                (file-attribute-modes actual)
+                (file-attribute-status-change-time actual)
+                target)))))
 
-(defun jai-ts-mode-index--version (file &optional now buffers)
+(defun jai-ts-mode-index--version (file &optional now)
   ;; Evict unused files, never an entire active project at a size boundary.
   (let ((now (or now (float-time))))
     (puthash file now jai-ts-mode-index--access)
@@ -551,9 +579,11 @@ on case-insensitive systems so `get-file-buffer' handles casing."
                    (remhash path jai-ts-mode-index--files)
                    (remhash path jai-ts-mode-index--edges)))
                jai-ts-mode-index--access)))
-  (if-let* ((buf (if buffers (gethash file buffers) (get-file-buffer file))))
-      (with-current-buffer buf (cons buf (buffer-chars-modified-tick)))
-    (jai-ts-mode-index--disk-version file t)))
+  (or (jai-ts-mode-index--buffer-version
+       file (if (and jai-ts-mode-index--buffers (not (memq system-type '(windows-nt ms-dos cygwin))))
+                (gethash file (car jai-ts-mode-index--buffers))
+              (get-file-buffer file)))
+      (jai-ts-mode-index--disk-version file t)))
 
 (defcustom jai-ts-mode-index-fast-scan nil
   "Try a lightweight declaration scanner for unopened Jai files.
@@ -830,6 +860,8 @@ Stop at EOF or a closing brace.  A BRANCH inherits the enclosing SCOPE."
   (declare (indent 0) (debug t))
   (let ((owned (make-symbol "owned")))
     `(let* ((,owned (not jai-ts-mode-index--scratch))
+            (jai-ts-mode-index--buffers (or jai-ts-mode-index--buffers
+                                            (jai-ts-mode-index--buffer-table)))
             (jai-ts-mode-index--scratch (or jai-ts-mode-index--scratch (list nil))))
        (unwind-protect (progn ,@body)
          (when (and ,owned (buffer-live-p (car jai-ts-mode-index--scratch)))
@@ -929,13 +961,14 @@ Stop at EOF or a closing brace.  A BRANCH inherits the enclosing SCOPE."
                            (file-name-nondirectory clean) "/"))
                  directories))))
 
-(defun jai-ts-mode-index--canonical (file directories)
-  "Resolve FILE, sharing parent directory truenames for one load traversal."
+(defun jai-ts-mode-index--canonical (file directories &optional regular)
+  "Resolve FILE, sharing parent directory truenames for one load traversal.
+REGULAR means file attributes already ruled out a leaf symlink."
   (let ((file-name-handler-alist
          (if (or (null file-name-handler-alist) (not (file-remote-p file)))
              nil file-name-handler-alist)))
-    (if (or (memq system-type '(windows-nt ms-dos cygwin))
-            (not (file-name-absolute-p file)) (file-symlink-p file))
+    (if (or (not directories) (memq system-type '(windows-nt ms-dos cygwin))
+            (not (file-name-absolute-p file)) (and (not regular) (file-symlink-p file)))
         (file-truename file)
       (concat (jai-ts-mode-index--dir-truename (file-name-directory file) directories)
               (file-name-nondirectory file)))))
@@ -1293,11 +1326,11 @@ resolution context.  Ordinary private declarations stay in the overlay."
                                (jai-ts-mode-entry-scope e)))
         (jai-ts-mode-index--shadowing entries base)))
 
-(defun jai-ts-mode-index--unchanged-p (file previous &optional now buffers)
+(defun jai-ts-mode-index--unchanged-p (file previous &optional now)
   "Check FILE against PREVIOUS, including import search precedence."
   (if (eq previous :missing)
       (not (and (file-attributes file) (jai-ts-mode-index--readable-p file)))
-    (let ((now-ver (jai-ts-mode-index--version file now buffers)))
+    (let ((now-ver (jai-ts-mode-index--version file now)))
       (and now-ver
            (if (bufferp (car now-ver))
                (and (file-readable-p file)
@@ -1319,7 +1352,6 @@ resolution context.  Ordinary private declarations stay in the overlay."
 Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
   (let* ((file-name-handler-alist nil)
          (now (float-time))
-         (buffers (jai-ts-mode-index--buffer-table))
          (dirs (or jai-ts-mode-index--directories (make-hash-table :test #'equal)))
          (imported (jai-ts-mode-index--base-imported base))
          (original-pair (and current-file
@@ -1347,7 +1379,7 @@ Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
                                                            orig-sig)))
                                            t 'no))))
                              (eq allow-current t))
-                         (jai-ts-mode-index--unchanged-p file previous now buffers))))
+                         (jai-ts-mode-index--unchanged-p file previous now))))
       (setf (jai-ts-mode-index--base-expires base) (+ 3 now))
       t)))
 

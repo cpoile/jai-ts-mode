@@ -20,6 +20,45 @@
           (should (member "f" names))
           (should (member "g" names)))))))
 
+(ert-deftest jai-ts-mode-index-visiting-module-alias ()
+  (dolist (source '("#import \"Alias\"; #import \"Lib\";"
+                    "#import \"Lib\"; #import \"Alias\";"))
+    (jai-ts-mode-test-project
+        `(("app.jai" . ,source)
+          ("modules/Lib.jai" . "f :: () {}\n")
+          ("modules/Other.jai" . "g :: () {}\n")
+          ("modules/Alias.jai" . ""))
+      (let ((alias "modules/Alias.jai"))
+        (skip-unless (ignore-errors (make-symbolic-link "Lib.jai" alias t) t))
+        (let ((buf (find-file-noselect alias)))
+          (should (gethash "f" (jai-ts-mode-index-visible)))
+          (make-symbolic-link "Other.jai" alias t)
+          (should (gethash "g" (jai-ts-mode-index-visible)))
+          (make-symbolic-link "Lib.jai" alias t)
+          (with-current-buffer buf (goto-char 1) (insert "unsaved :: 4;\n"))
+          (should (= 1 (length (gethash "unsaved" (jai-ts-mode-index-visible)))))
+          ;; Retargeting a modified buffer must not discard edits or assign
+          ;; them to the old target as well.
+          (make-symbolic-link "Other.jai" alias t)
+          (let ((table (jai-ts-mode-index-visible)))
+            (should (= 1 (length (gethash "unsaved" table))))
+            (should-not (gethash "g" table)))
+          (with-current-buffer buf (set-buffer-modified-p nil))
+          (let ((table (jai-ts-mode-index-visible)))
+            (should (gethash "f" table))
+            (should (gethash "g" table))
+            (should-not (gethash "unsaved" table))))))))
+
+(ert-deftest jai-ts-mode-index-hard-links-have-distinct-edits ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#import \"Lib\";")
+        ("modules/Lib.jai" . "f :: () {}\n")
+        ("modules/Other.jai" . ""))
+    (skip-unless (ignore-errors (add-name-to-file "modules/Lib.jai" "modules/Other.jai" t) t))
+    (with-current-buffer (find-file-noselect "modules/Other.jai")
+      (goto-char 1) (insert "unsaved :: 4;\n"))
+    (should-not (gethash "unsaved" (jai-ts-mode-index-visible)))))
+
 (ert-deftest jai-ts-mode-index-disk-to-buffer-preserved-mtime ()
   (jai-ts-mode-test-project
       '(("app.jai" . "#import \"Lib\";")
