@@ -81,4 +81,41 @@
       (goto-char (point-max)) (insert " Lib :: 3;")
       (should-not (gethash "external" (jai-ts-mode-index-visible))))))
 
+(ert-deftest jai-ts-mode-cache-gc-scope ()
+  (let ((gc-cons-threshold 2147483648) (gc-cons-percentage 0.25)
+        (jai-ts-mode-index-gc-threshold 8388608))
+    (should-error
+     (jai-ts-mode-index-with-gc
+       (should (= gc-cons-threshold 8388608))
+       (should (zerop gc-cons-percentage))
+       (error "Cancelled scan")))
+    (should (= gc-cons-threshold 2147483648))
+    (should (= gc-cons-percentage 0.25))
+    (let ((gc-cons-threshold 800000))
+      (jai-ts-mode-index-with-gc
+        (should (= gc-cons-threshold 800000))
+        (should (= gc-cons-percentage 0.25))))
+    (let ((jai-ts-mode-index-gc-threshold nil))
+      (jai-ts-mode-index-with-gc (should (= gc-cons-threshold 2147483648))))))
+
+(ert-deftest jai-ts-mode-cache-gc-on-miss-only ()
+  (jai-ts-mode-test-project '(("app.jai" . "foo :: 1;"))
+    (let ((jai-ts-mode-index-typing t) (gc-cons-threshold 2147483648)
+          (jai-ts-mode-index-gc-threshold 8388608) seen)
+      (cl-letf (((symbol-function 'jai-ts-mode-index--dependencies)
+                 (lambda (_) (push gc-cons-threshold seen) (list (make-hash-table)))))
+        (jai-ts-mode-index-view)
+        (jai-ts-mode-index-view)
+        (should (equal seen '(8388608)))
+        (should (= gc-cons-threshold 2147483648))))))
+
+(ert-deftest jai-ts-mode-cache-input-interruption ()
+  (with-temp-buffer
+    (let ((jai-ts-mode-cache--lru nil) (jai-ts-mode-snapshot-limit 1))
+      (catch 'input
+        (cl-letf (((symbol-function 'add-hook) (lambda (&rest _) (throw 'input t))))
+          (jai-ts-mode-cache-store nil 'interrupted)))
+      (jai-ts-mode-cache-store "M" 'complete)
+      (should (equal jai-ts-mode-index--snapshots '(("M" . complete)))))))
+
 (provide 'jai-ts-mode-cache-test)

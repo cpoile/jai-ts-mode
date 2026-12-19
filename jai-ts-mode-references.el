@@ -32,7 +32,7 @@ files reported by project.el.  Nil delegates non-local searches."
       (mapcar #'jai-ts-mode-references--identity
               (if (and (cdr entries) (equal (treesit-node-field-name fn) "function"))
                   (jai-ts-mode-call-filter entries parent
-                                            (jai-ts-mode-visible-locals node (treesit-node-start node)))
+                                           (jai-ts-mode-visible-locals node (treesit-node-start node)))
                 entries)))))
 
 (defun jai-ts-mode-references--files (graph project)
@@ -99,34 +99,35 @@ files reported by project.el.  Nil delegates non-local searches."
              (not (file-remote-p buffer-file-name))
              (equal (treesit-node-type node) "identifier")
              (equal name (treesit-node-text node t)))
-    (save-match-data
-      (save-excursion
-        (save-restriction
-          (widen)
-          (when-let* ((targets (jai-ts-mode-references--targets name node)))
-            (let* ((graph (jai-ts-mode-index--application))
-                   (project (and (eq jai-ts-mode-reference-scope 'project) (project-current nil)))
-                   (members (make-hash-table :test #'equal))
-                   (jai-ts-mode-index--graph graph)
-                   shared hits)
-              (pcase-dolist (`(,file . ,entries) graph)
-                (puthash file (if (seq-some (lambda (e) (eq 'file (jai-ts-mode-entry-scope e))) entries)
-                                  'private 'shared)
-                         members))
-              (dolist (file (jai-ts-mode-references--files graph project))
-                (let ((kind (gethash file members)))
-                  (when (and (eq kind 'shared) (not shared))
-                    ;; No file owns the common view, so exclude all file-private names.
-                    (let ((buffer-file-name nil))
-                      (setq shared (jai-ts-mode-index--overlay
-                                    (jai-ts-mode-index--dependencies nil) nil))))
-                  (push (jai-ts-mode-references--scan file name targets (and kind graph)
-                                                      (and (eq kind 'shared) shared))
-                        hits)))
-              (let ((results (apply #'append (nreverse hits))))
-                ;; Without a project the graph cannot find external importers.
-                (when (or results project (eq jai-ts-mode-reference-scope 'application))
-                  (cons 'resolved results))))))))))
+    (jai-ts-mode-index-with-gc
+     (save-match-data
+       (save-excursion
+         (save-restriction
+           (widen)
+           (when-let* ((targets (jai-ts-mode-references--targets name node)))
+             (let* ((graph (jai-ts-mode-index--application))
+                    (project (and (eq jai-ts-mode-reference-scope 'project) (project-current nil)))
+                    (members (make-hash-table :test #'equal))
+                    (jai-ts-mode-index--graph graph)
+                    shared hits)
+               (pcase-dolist (`(,file . ,entries) graph)
+                 (puthash file (if (seq-some (lambda (e) (eq 'file (jai-ts-mode-entry-scope e))) entries)
+                                   'private 'shared)
+                          members))
+               (dolist (file (jai-ts-mode-references--files graph project))
+                 (let ((kind (gethash file members)))
+                   (when (and (eq kind 'shared) (not shared))
+                     ;; No file owns the common view, so exclude all file-private names.
+                     (let ((buffer-file-name nil))
+                       (setq shared (jai-ts-mode-index--overlay
+                                     (jai-ts-mode-index--dependencies nil) nil))))
+                   (push (jai-ts-mode-references--scan file name targets (and kind graph)
+                                                       (and (eq kind 'shared) shared))
+                         hits)))
+               (let ((results (apply #'append (nreverse hits))))
+                 ;; Without a project the graph cannot find external importers.
+                 (when (or results project (eq jai-ts-mode-reference-scope 'application))
+                   (cons 'resolved results)))))))))))
 
 (provide 'jai-ts-mode-references)
 ;;; jai-ts-mode-references.el ends here

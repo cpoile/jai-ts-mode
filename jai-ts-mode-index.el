@@ -9,6 +9,24 @@
 (require 'jai-ts-mode-scope)
 (require 'jai-ts-mode-cache)
 
+(defcustom jai-ts-mode-index-gc-threshold (* 8 1024 1024)
+  "Allocation threshold in bytes during expensive Jai source indexing.
+Only lower a larger `gc-cons-threshold'.  With that override active,
+disable the percentage floor so a large Emacs heap cannot defeat it.
+Nil leaves both GC settings unchanged.  This is not a memory limit."
+  :type '(choice (const :tag "Use Emacs settings" nil) (integer :tag "Bytes"))
+  :group 'jai-ts)
+
+(defmacro jai-ts-mode-index-with-gc (&rest body)
+  "Run BODY under a temporary allocation threshold, without forcing GC."
+  (declare (indent 0) (debug t))
+  `(let* ((reduce-gc-threshold
+           (and (integerp jai-ts-mode-index-gc-threshold)
+                (< 0 jai-ts-mode-index-gc-threshold gc-cons-threshold)))
+          (gc-cons-threshold (if reduce-gc-threshold jai-ts-mode-index-gc-threshold gc-cons-threshold))
+          (gc-cons-percentage (if reduce-gc-threshold 0.0 gc-cons-percentage)))
+     ,@body))
+
 (defcustom jai-ts-mode-jai-directory nil
   "Jai installation directory containing modules/.
 If nil, look for the compiler in PATH and follow symlinks to its bin directory."
@@ -277,19 +295,20 @@ Use an absolute local path for custom build layouts."
 
 (defun jai-ts-mode-index--file (file)
   "Prefer unsaved edits to disk.  Index unopened files without visiting them."
-  (if (not file) (jai-ts-mode-index--scan nil)
+  (if (not file) (jai-ts-mode-index-with-gc (jai-ts-mode-index--scan nil))
     (let ((key (jai-ts-mode-index--version file))
           (old (gethash file jai-ts-mode-index--files)))
       (if (equal key (car old)) (cdr old)
-        (let ((entries
-               (if-let* ((buf (get-file-buffer file)))
-                   (with-current-buffer buf (jai-ts-mode-index--scan file))
-                 (with-temp-buffer
-                   (insert-file-contents file)
-                   (treesit-parser-create 'jai)
-                   (jai-ts-mode-index--scan file)))))
-          (puthash file (cons key entries) jai-ts-mode-index--files)
-          entries)))))
+        (jai-ts-mode-index-with-gc
+         (let ((entries
+                (if-let* ((buf (get-file-buffer file)))
+                    (with-current-buffer buf (jai-ts-mode-index--scan file))
+                  (with-temp-buffer
+                    (insert-file-contents file)
+                    (treesit-parser-create 'jai)
+                    (jai-ts-mode-index--scan file)))))
+           (puthash file (cons key entries) jai-ts-mode-index--files)
+           entries))))))
 
 (defun jai-ts-mode-index--loads (file)
   "Read only candidate loaders on a cold reverse lookup."
@@ -685,9 +704,10 @@ resolution context.  Ordinary private declarations stay in the overlay."
                        (or (< (float-time) (nth 1 old))
                            (and (not namespace) (not noninteractive) (not (current-idle-time))
                                 (progn (jai-ts-mode-index-warm) t)))))
-           (deps (cond (valid (nth 2 old))
-                       ((and key (null namespace)) (jai-ts-mode-index--base-for-buffer entries))
-                       (t (jai-ts-mode-index--dependencies namespace))))
+           (deps (if valid (nth 2 old)
+                   (jai-ts-mode-index-with-gc
+                    (if (and key (null namespace)) (jai-ts-mode-index--base-for-buffer entries)
+                      (jai-ts-mode-index--dependencies namespace)))))
            (table (cond (namespace (car deps))
                         ((and valid (eq entries (nth 3 old))) (nth 4 old))
                         (key (jai-ts-mode-index--file-view deps entries))
