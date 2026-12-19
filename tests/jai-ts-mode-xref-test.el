@@ -18,7 +18,7 @@
          (jai-ts-mode-hook nil)
          (jai-ts-mode-jai-directory (expand-file-name "sdk" root))
          (jai-ts-mode-module-path nil)
-         (jai-ts-mode-xref--files (make-hash-table :test #'equal))
+         (jai-ts-mode-index--files (make-hash-table :test #'equal))
          (files '(("src/main.jai" . "#import \"Base\";
 #import \"Tools\";
 #load \"sub/first.jai\";
@@ -157,7 +157,7 @@ main :: () {
             (make-directory dir)
             (write-region "value :: 1;" nil (expand-file-name "Tools.jai" dir) nil 'silent))
           (should (equal (expand-file-name "extra/Tools.jai")
-                         (jai-ts-mode-xref--resolve '(module "Tools") default-directory))))
+                         (jai-ts-mode-index-resolve '(module "Tools") default-directory))))
       (delete-directory root t))))
 
 (ert-deftest jai-ts-mode-xref-identifier-boundaries ()
@@ -181,7 +181,7 @@ main :: () {
           (cl-letf (((symbol-function 'executable-find)
                      (lambda (cmd) (and (equal cmd "jai-linux")
                                         (expand-file-name "bin/jai-linux")))))
-            (should (file-equal-p root (jai-ts-mode-xref--detect-directory)))))
+            (should (file-equal-p root (jai-ts-mode-index--detect-directory)))))
       (delete-directory root t))))
 
 (defun jai-ts-mode-test--binding-groups (source word groups)
@@ -299,6 +299,16 @@ Occurrences omitted from all groups must not resolve to a local."
     (jai-ts-mode-test--binding-groups
      (format "f :: () { %s := 1; for xs { use(%s); } use(%s); }" name name name)
      name '((1 3)))))
+
+(ert-deftest jai-ts-mode-xref-runtime-and-compile-time-boundaries ()
+  (jai-ts-mode-test--binding-groups
+   "f :: () { x := 1; S :: struct { x :: 2; y :: x; } use(x); }" "x" '((1 4)))
+  (dolist (word '("T" "N"))
+    (jai-ts-mode-test--binding-groups
+     "f :: (x: $T, $N: int) { g :: () { y: T; z := N; } g(); }" word '((1 2))))
+  (jai-ts-mode-test--binding-groups
+   "f :: () { it_index := 1; for 0..3 { use(it_index); } for v /*c*/: xs use(it_index); }"
+   "it_index" '((1 2))))
 
 (provide 'jai-ts-mode-xref-test)
 ;;; jai-ts-mode-xref-test.el ends here

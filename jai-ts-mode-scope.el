@@ -27,6 +27,11 @@
   "Return the nearest enclosing procedure boundary for NODE."
   (treesit-parent-until node (rx bos (or "procedure_declaration" "procedure_literal") eos)))
 
+(defun jai-ts-mode--runtime-owner (node)
+  (treesit-parent-until node (rx bos (or "procedure_declaration" "procedure_literal"
+                                         "struct_declaration" "enum_declaration"
+                                         "struct_type" "enum_type") eos)))
+
 (defun jai-ts-mode--binding-root (node)
   "Return the outermost procedure around NODE, including nested helpers."
   (let ((root (jai-ts-mode--procedure node)) parent)
@@ -61,7 +66,10 @@ An absent OWNER means the name is also visible to nested procedures."
         ((or "parameter" "named_return" "polymorphic_type")
          (when-let* ((signature (treesit-parent-until decl (rx bos "procedure" eos)))
                      ((treesit-node-eq (treesit-node-parent signature) owner)))
-           (setq scope owner start (treesit-node-end decl)))))
+           (setq scope owner start (treesit-node-end decl))
+           (when (or (equal kind "polymorphic_type")
+                     (member (treesit-node-type (treesit-node-prev-sibling id)) '("$" "$$")))
+             (setq owner nil)))))
       (when scope
         (list name id (or start (treesit-node-start scope)) (treesit-node-end scope) owner)))))
 
@@ -76,16 +84,17 @@ Inner scopes take precedence.  Implicit iterators mask outer variables."
         (push binding bindings)))
     (when (member name '(nil "it" "it_index"))
       (dolist (loop (treesit-query-capture root '((for_statement) @loop) nil nil t))
-        (when-let* ((body (treesit-node-child-by-field-name loop "body"))
-                    (iterator (or (seq-find (lambda (child)
-                                              (equal (treesit-node-type child) "iterator_binding"))
-                                            (treesit-node-children loop t))
-                                  'implicit))
-                    (count (if (eq iterator 'implicit) 0
-                             (treesit-node-child-count iterator t))))
-          (dolist (implicit (pcase count (0 '("it" "it_index")) (1 '("it_index"))))
-            (push (list implicit nil (treesit-node-start body) (treesit-node-end body)
-                        (jai-ts-mode--procedure loop)) bindings)))))
+        (when-let* ((body (treesit-node-child-by-field-name loop "body")))
+          (let* ((iterator (treesit-node-child-by-field-name loop "iterator"))
+                 (binding (seq-find (lambda (n) (equal (treesit-node-type n) "iterator_binding"))
+                                    (treesit-node-children loop t)))
+                 (count (if binding (length (treesit-query-capture binding '((identifier) @i))) 0)))
+            (dolist (implicit (append (when (zerop count) '("it"))
+                                      (when (and (< count 2)
+                                                 (not (equal (treesit-node-type iterator) "range_expression")))
+                                        '("it_index"))))
+              (push (list implicit nil (treesit-node-start body) (treesit-node-end body)
+                          (jai-ts-mode--procedure loop)) bindings))))))
     (cl-stable-sort bindings #'> :key (lambda (b) (nth 2 b)))))
 
 (defun jai-ts-mode--visible-binding-p (binding pos owner)
@@ -95,7 +104,7 @@ Inner scopes take precedence.  Implicit iterators mask outer variables."
 (defun jai-ts-mode-visible-locals (node pos)
   "Return an alist of names and declaration nodes visible at POS near NODE."
   (when-let* ((root (jai-ts-mode--binding-root node)))
-    (let ((owner (jai-ts-mode--procedure node)) result)
+    (let ((owner (jai-ts-mode--runtime-owner node)) result)
       (dolist (binding (jai-ts-mode--bindings root))
         (when (and (jai-ts-mode--visible-binding-p binding pos owner)
                    (not (assoc (car binding) result)))
@@ -112,7 +121,7 @@ Inner scopes take precedence.  Implicit iterators mask outer variables."
       (dolist (id (treesit-query-capture
                    root `(((identifier) @id (:equal @id ,name))) nil nil t))
         (let* ((pos (treesit-node-start id))
-               (owner (jai-ts-mode--procedure id))
+               (owner (jai-ts-mode--runtime-owner id))
                (declaration (jai-ts-mode-declaration-name-p id))
                (binding
                 (seq-find

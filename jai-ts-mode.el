@@ -64,6 +64,7 @@
                      (cons (file-name-directory load-file-name) load-path)
                    load-path)))
   (require 'jai-ts-mode-scope)
+  (require 'jai-ts-mode-index)
   (require 'jai-ts-mode-xref))
 
 (defcustom jai-ts-mode-hook nil
@@ -357,59 +358,6 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
              ;; Some intermediate legacy parsers lack individual modifiers.
              (when strict (signal (car err) (cdr err))))))
         (setq jai-ts-mode--cached-rules (append rules jai-ts-mode--font-lock-rules)))))
-
-(defun jai-ts-mode-source-directive (node)
-  "Return (KIND PATH) for a literal source import or load at NODE.
-KIND is one of module, dir, file or load.  Ignore string imports,
-library directives and arguments passed to parameterized modules."
-  (when-let* (((not (treesit-node-check node 'extra)))
-              (import (treesit-parent-until node (rx bos "import" eos) t))
-              (children (seq-remove (lambda (child) (treesit-node-check child 'extra))
-                                    (treesit-node-children import t)))
-              (directive (treesit-node-text (pop children) t)))
-    (let (modifiers)
-      (while (equal (treesit-node-type (car children)) "identifier")
-        (push (treesit-node-text (pop children) t) modifiers))
-      (when-let* ((literal (car children))
-                  ((equal (treesit-node-type literal) "string"))
-                  ((or (treesit-node-eq node import)
-                       (<= (treesit-node-end node) (treesit-node-end literal))))
-                  (kind (cond ((equal directive "#load") 'load)
-                              ((not (equal directive "#import")) nil)
-                              ((member "string" modifiers) nil)
-                              ((member "file" modifiers) 'file)
-                              ((member "dir" modifiers) 'dir)
-                              (t 'module)))
-                  (text (treesit-node-text literal t))
-                  ((and (> (length text) 2) (string-suffix-p "\"" text))))
-        (list kind (substring text 1 -1))))))
-
-(defun jai-ts-mode-source-index ()
-  "Collect file-scope declarations and source dependencies.
-Return (NAMES . IMPORTS).  NAMES pairs each name with its position,
-and IMPORTS pairs an optional namespace with a source directive."
-  (let ((pending (treesit-node-children (treesit-buffer-root-node 'jai) t))
-        names imports)
-    (while pending
-      (let* ((node (pop pending))
-             (kind (treesit-node-type node)))
-        (cond
-         ((member kind '("static_if_statement" "block" "expression_statement"))
-          (setq pending (append (treesit-node-children node t) pending)))
-         ((equal kind "import")
-          (when-let* ((spec (jai-ts-mode-source-directive node)))
-            (push (cons nil spec) imports)))
-         ((member kind '("procedure_declaration" "variable_declaration"
-                         "const_declaration" "enum_declaration" "struct_declaration"))
-          (dolist (child (treesit-node-children node t))
-            (when (jai-ts-mode-declaration-name-p child)
-              (push (cons (treesit-node-text child t) (treesit-node-start child)) names)))
-          (when-let* ((value (treesit-node-child-by-field-name node "value"))
-                      ((equal (treesit-node-type value) "import"))
-                      (spec (jai-ts-mode-source-directive value))
-                      (name (treesit-node-child-by-field-name node "name")))
-            (push (cons (treesit-node-text name t) spec) imports))))))
-    (cons (nreverse names) (nreverse imports))))
 
 (defconst jai-ts-mode--defun-function-type-list
   '("procedure_declaration"
