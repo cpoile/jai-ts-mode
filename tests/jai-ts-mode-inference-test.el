@@ -40,7 +40,8 @@ pair :: () -> " result " {} main :: () { a,b := pair(); " name ".| }"))
 
 (ert-deftest jai-ts-mode-inference-loops ()
   (dolist (expr '("for values { it.| }" "for v: values { v.| }"
-                  "for *v, index: values { v.| }" "for values { for other: values { it.| } }"))
+                  "for *v, index: values { v.| }" "for *v: values { v[0].| }"
+                  "for * values { it[0].| }" "for values { for other: values { it.| } }"))
     (should (equal '("x") (jai-ts-mode-inference-test
                            (concat "V :: struct { x: int; } main :: (values: []V) { " expr " }")))))
   (should-not (jai-ts-mode-inference-test
@@ -69,5 +70,28 @@ V :: struct { using t: N.T; } I :: struct { wrong: int; }")
       (should (equal '("a" "b" "x" "y") (jai-ts-mode-inference-test
                                          (concat source "main :: (t: T16) { t.| }"))))
       (should (<= count 17)))))
+
+(ert-deftest jai-ts-mode-inference-call ()
+  (dolist (expr '("id(v)." "id(V.{})." "id(x = v)." "first(vs)." "id(id(v))."
+                  "choose(true)." "choose(flag)." "choose(b = false)."))
+    (ert-info (expr)
+      (should (equal '("x") (jai-ts-mode-inference-test
+                            (concat "V :: struct { x: int; } W :: struct { wrong: int; }
+id :: (x: $T) -> T {} first :: (s: []$T) -> T {}
+choose :: (b: bool) -> V {} choose :: (s: string) -> W {}
+main :: (v: V, vs: []V, flag: bool) { " expr "| }")))))))
+
+(ert-deftest jai-ts-mode-inference-initializer-slots ()
+  (dolist (expr '("(pair())" "V.{}, W.{}"))
+    (should (equal '("y") (jai-ts-mode-inference-test
+                          (concat "V :: struct { x: int; } W :: struct { y: int; }
+pair :: () -> V,W {} main :: () { a,b := " expr "; b.| }"))))))
+
+(ert-deftest jai-ts-mode-inference-depth ()
+  (let ((source "T0 :: struct { x: int; }\n"))
+    (dotimes (i 23) (setq source (concat source (format "T%d :: T%d;\n" (1+ i) i))))
+    (should (member "x" (jai-ts-mode-inference-test
+                         (concat source "S :: struct { using a: T23; using b: T0; }
+main :: (v: S) { v.| }"))))))
 
 (provide 'jai-ts-mode-inference-test)

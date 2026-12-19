@@ -52,4 +52,10 @@
       (should (string-match-p "y: float" text))
       (should-not (string-match-p "wrong" text)))))
 
+(ert-deftest jai-ts-mode-eldoc-narrow ()
+  (let ((src "f :: (b: bool) {} f :: (s: string) {} main :: (flag: bool) { f("))
+    (dolist (argument '("flag" "true" "b = false"))
+      (should (equal (jai-ts-mode-test-eldoc (concat src argument "|); }")) "f :: (b: bool)")))
+    (should (string-match-p "\n" (jai-ts-mode-test-eldoc (concat src "unknown|); }"))))))
+
 (provide 'jai-ts-mode-eldoc-test)

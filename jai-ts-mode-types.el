@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: MIT
 ;;; Code:
 
-(require 'jai-ts-mode-index)
+(require 'jai-ts-mode-call)
 
 (defun jai-ts-mode-types--read-members (entry)
   "Read direct fields only.  Keep parser nodes out of the shared index."
@@ -79,7 +79,8 @@
 (defun jai-ts-mode-types--aggregate (entry ns indices)
   "Share repeated branches of a promotion graph during a single request."
   (let* ((jai-ts-mode-types--memo (or jai-ts-mode-types--memo (make-hash-table :test #'equal)))
-         (key (list (jai-ts-mode-entry-file entry) (jai-ts-mode-entry-pos entry) ns indices))
+         (key (list (jai-ts-mode-entry-file entry) (jai-ts-mode-entry-pos entry) ns indices
+                    (length jai-ts-mode-types--path)))
          (hit (gethash key jai-ts-mode-types--memo 'unknown)))
     (if (not (eq hit 'unknown)) hit
       (puthash key (jai-ts-mode-types--expand entry ns indices) jai-ts-mode-types--memo))))
@@ -166,7 +167,8 @@
                  (cons (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) (car obj))
                        (cdr obj)))))))
       (pcase (treesit-node-type node)
-        ("parenthesized_expression" (recur (treesit-node-child node 0 t)))
+        ("parenthesized_expression"
+         (jai-ts-mode-types--expression (treesit-node-child node 0 t) locals indices (1+ depth) slot))
         ("index_expression" (recur (field node "object") (1+ indices)))
         ((or "cast_expression" "struct_literal")
          (jai-ts-mode-types--resolve (treesit-node-text (field node "type") t) nil locals indices))
@@ -175,18 +177,21 @@
                 ;; Compare resolved declarations, since two files can use
                 ;; the same spelling for different private return types.
                 (types (delete-dups
-                        (mapcar (lambda (e)
-                                  (jai-ts-mode-types--resolve
-                                   (nth (or slot 0) (jai-ts-mode-entry-returns e))
-                                   (jai-ts-mode-types--origin e (cdr selected))
-                                   (jai-ts-mode-types--locals e)
-                                   indices))
-                                (car selected)))))
+                        (cl-loop for e in (jai-ts-mode-call-filter (car selected) node locals)
+                                 for result = (nth (or slot 0) (jai-ts-mode-entry-returns e))
+                                 for generic = (jai-ts-mode-call-generic e node result indices)
+                                 collect (if generic (recur (car generic) (cdr generic))
+                                           (jai-ts-mode-types--resolve
+                                            result (jai-ts-mode-types--origin e (cdr selected))
+                                            (jai-ts-mode-types--locals e) indices))))))
            (when (length= types 1) (car types))))
         ((or "identifier" "member_expression")
          (if-let* ((iter (jai-ts-mode-types--iterator node locals)))
-             (jai-ts-mode-types--expression
-              iter (jai-ts-mode-visible-locals iter (treesit-node-start iter)) (1+ indices) (1+ depth))
+             (let ((pointer (seq-some (lambda (n) (equal (treesit-node-type n) "*"))
+                                      (treesit-node-children (treesit-node-parent iter)))))
+               (jai-ts-mode-types--expression
+                iter (jai-ts-mode-visible-locals iter (treesit-node-start iter))
+                (if pointer (max 1 indices) (1+ indices)) (1+ depth)))
            (pcase-let* ((`(,entries . ,ns) (select node))
                         (entry (and (length= entries 1) (car entries))))
              (when entry
@@ -204,13 +209,15 @@
                       (equal (jai-ts-mode-entry-kind entry) "variable_declaration"))
                  (let* ((id (cdr (assoc (jai-ts-mode-entry-name entry) locals)))
                         (decl (treesit-node-parent id))
-                        (value (field decl "value"))
+                        (values (seq-filter (lambda (n) (equal (treesit-node-field-name n) "value"))
+                                            (treesit-node-children decl t)))
                         (names (seq-filter #'jai-ts-mode-declaration-name-p (treesit-node-children decl t)))
-                        (index (seq-position names id #'treesit-node-eq)))
+                        (index (seq-position names id #'treesit-node-eq))
+                        (value (if (cdr values) (nth index values) (car values))))
                    (when (and value (< (treesit-node-start value) (treesit-node-start node)))
                      (jai-ts-mode-types--expression
                       value (jai-ts-mode-visible-locals value (treesit-node-start value))
-                      indices (1+ depth) index))))
+                      indices (1+ depth) (unless (cdr values) index)))))
                 ((zerop indices) (jai-ts-mode-types--aggregate entry ns indices)))))))))))
 
 (defun jai-ts-mode-types-at-dot (dot locals)

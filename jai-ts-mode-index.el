@@ -138,14 +138,15 @@ Use an absolute local path for custom build layouts."
       (when lines (string-join lines "\n")))))
 
 (defun jai-ts-mode-index--parameters (proc)
-  "Return (NAME TEXT VARIADIC) triples from PROC's direct parameters."
+  "Return (NAME TEXT VARIADIC TYPE) records from PROC's direct parameters."
   (when-let* ((params (jai-ts-mode-index-child proc "named_parameters")))
     (cl-loop for param in (treesit-node-children params t)
              when (equal (treesit-node-type param) "parameter")
              collect (list (treesit-node-text (treesit-node-child-by-field-name param "name") t)
                            (treesit-node-text param t)
                            (and (jai-ts-mode-index-child
-                                 (treesit-node-child-by-field-name param "type") "varargs_type") t)))))
+                                 (treesit-node-child-by-field-name param "type") "varargs_type") t)
+                           (treesit-node-text (treesit-node-child-by-field-name param "type") t)))))
 
 (defvar jai-ts-mode-index--line nil)
 
@@ -158,6 +159,16 @@ Use an absolute local path for custom build layouts."
       (cl-incf (cdr jai-ts-mode-index--line) (count-lines (car jai-ts-mode-index--line) bol))
       (setcar jai-ts-mode-index--line bol)
       (cdr jai-ts-mode-index--line))))
+
+(defun jai-ts-mode-index--initializer (node id)
+  "Find the initializer corresponding to ID in a multi-name declaration."
+  (let ((first (treesit-node-child-by-field-name node "value")))
+    (when first
+      (if (or (not id) (treesit-node-eq id (treesit-node-child-by-field-name node "name"))) first
+        (let* ((children (treesit-node-children node t))
+               (names (seq-filter #'jai-ts-mode-declaration-name-p children))
+               (values (seq-filter (lambda (n) (equal (treesit-node-field-name n) "value")) children)))
+          (nth (or (seq-position names id #'treesit-node-eq) 0) values))))))
 
 (defun jai-ts-mode-index--entry (node id file scope &optional spec using)
   (save-excursion
@@ -184,7 +195,7 @@ Use an absolute local path for custom build layouts."
                         (treesit-node-text v t))
                        ("directive_type" (treesit-node-text (jai-ts-mode-index-child v "types") t)))))
                  (treesit-node-text (treesit-node-child-by-field-name node "type") t)
-                 (when-let* ((value (treesit-node-child-by-field-name node "value"))
+                 (when-let* ((value (jai-ts-mode-index--initializer node id))
                              ((member (treesit-node-type value) '("struct_literal" "cast_expression"))))
                    (treesit-node-text (treesit-node-child-by-field-name value "type") t)))
        :parameters (and proc (jai-ts-mode-index--parameters proc))
