@@ -514,23 +514,17 @@ When LIGHT is non-nil, omit detail fields and hydrate them on demand."
 (defvar jai-ts-mode-index--buffers nil
   "Visiting buffers shared during one dependency traversal.")
 
-(defun jai-ts-mode-index--visited-truename (buf)
-  "Expand the home abbreviation in BUF's recorded truename."
-  (when-let* ((true (buffer-local-value 'buffer-file-truename buf)))
-    (if (string-prefix-p "~" true) (expand-file-name true) true)))
-
 (defun jai-ts-mode-index--buffer-table ()
   "Index buffers by exact name and visited truename, in buffer order.
 Truenames follow symlinks without conflating distinct hard links."
   (let ((names (make-hash-table :test #'equal))
         (targets (make-hash-table :test #'equal)))
-    (dolist (buf (buffer-list))
+    (dolist (buf (nreverse (buffer-list)))
       (when-let* ((file (buffer-file-name buf)))
-        (unless (gethash file names)
-          (puthash file buf names))
-        (when-let* ((target (jai-ts-mode-index--visited-truename buf)))
-          (unless (gethash target targets)
-            (puthash target buf targets)))))
+        (puthash file buf names)
+        ;; Abbreviate the lookup key instead of expanding every buffer name.
+        (when-let* ((target (buffer-local-value 'buffer-file-truename buf)))
+          (push buf (gethash target targets)))))
     (cons names targets)))
 
 (defun jai-ts-mode-index--buffer-version (file buf)
@@ -540,9 +534,20 @@ Keep unsaved text for the exact path even after a symlink change."
     (with-current-buffer buf
       (when (or (null buffer-file-truename)
                 (and (buffer-modified-p) (equal file buffer-file-name))
-                (equal (jai-ts-mode-index--visited-truename buf)
-                       (jai-ts-mode-index--canonical buffer-file-name jai-ts-mode-index--directories)))
+                (equal buffer-file-truename (abbreviate-file-name (file-truename buffer-file-name))))
         (cons buf (buffer-chars-modified-tick))))))
+
+(defun jai-ts-mode-index--alias-version (file target)
+  "Return a visited version of TARGET, skipping retargeted aliases."
+  (let ((key (abbreviate-file-name target)))
+    (if jai-ts-mode-index--buffers
+        (cl-loop for buf in (gethash key (cdr jai-ts-mode-index--buffers))
+                 thereis (jai-ts-mode-index--buffer-version file buf))
+      ;; A standalone hydration check needs only one lookup.
+      (cl-loop for buf in (buffer-list)
+               thereis (and (equal key (buffer-local-value 'buffer-file-truename buf))
+                            (buffer-file-name buf)
+                            (jai-ts-mode-index--buffer-version file buf))))))
 
 (defun jai-ts-mode-index--disk-version (file &optional visit-target)
   "Return FILE's disk identity, optionally honoring a visited alias."
@@ -553,14 +558,8 @@ Keep unsaved text for the exact path even after a symlink change."
          (target (and attrs (stringp (file-attribute-type attrs))
                       (file-truename file))))
     (or (when visit-target
-          (let* ((key (or target (jai-ts-mode-index--canonical file jai-ts-mode-index--directories t)))
-                 ;; A standalone hydration check needs only one lookup.
-                 (buf (if jai-ts-mode-index--buffers
-                          (gethash key (cdr jai-ts-mode-index--buffers))
-                        (cl-loop for b in (buffer-list)
-                                 when (equal key (jai-ts-mode-index--visited-truename b))
-                                 return b))))
-            (jai-ts-mode-index--buffer-version file buf)))
+          (jai-ts-mode-index--alias-version
+           file (or target (jai-ts-mode-index--canonical file jai-ts-mode-index--directories t))))
         (when-let* ((actual (if target (file-attributes target) attrs)))
           (list (file-attribute-modification-time actual)
                 (file-attribute-size actual)
@@ -969,11 +968,19 @@ REGULAR means file attributes already ruled out a leaf symlink."
   (let ((file-name-handler-alist
          (if (or (null file-name-handler-alist) (not (file-remote-p file)))
              nil file-name-handler-alist)))
-    (if (or (not directories) (memq system-type '(windows-nt ms-dos cygwin))
-            (not (file-name-absolute-p file)) (and (not regular) (file-symlink-p file)))
-        (file-truename file)
-      (concat (jai-ts-mode-index--dir-truename (file-name-directory file) directories)
-              (file-name-nondirectory file)))))
+    (let ((target (if (or (not directories) (memq system-type '(windows-nt ms-dos cygwin))
+                          (not (file-name-absolute-p file)) (and (not regular) (file-symlink-p file)))
+                      (file-truename file)
+                    (concat (jai-ts-mode-index--dir-truename (file-name-directory file) directories)
+                            (file-name-nondirectory file)))))
+      ;; An edited alias detached by retargeting must not mask an independent
+      ;; import of its new target (or be masked by that import).
+      (if-let* ((buf (and jai-ts-mode-index--buffers (gethash file (car jai-ts-mode-index--buffers))))
+                ((buffer-modified-p buf))
+                (visited (buffer-local-value 'buffer-file-truename buf))
+                ((not (equal visited (abbreviate-file-name target)))))
+          file
+        target))))
 
 (defun jai-ts-mode-index--observe-alias (file)
   "Track FILE even if another spelling already supplied its declarations.

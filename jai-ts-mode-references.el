@@ -13,8 +13,12 @@ files reported by project.el.  Nil delegates non-local searches."
   :type '(choice (const application) (const project) (const nil))
   :group 'jai-ts)
 
+(defun jai-ts-mode-references--coordinate (file pos)
+  "Identify POS in FILE across different spellings of the same source."
+  (cons (and file (jai-ts-mode-index--canonical file jai-ts-mode-index--directories)) pos))
+
 (defun jai-ts-mode-references--identity (entry)
-  (cons (jai-ts-mode-entry-file entry) (jai-ts-mode-entry-pos entry)))
+  (jai-ts-mode-references--coordinate (jai-ts-mode-entry-file entry) (jai-ts-mode-entry-pos entry)))
 
 (defvar jai-ts-mode-references--shared nil
   "Name table shared by files without private declarations during a search.")
@@ -26,9 +30,9 @@ files reported by project.el.  Nil delegates non-local searches."
                       (assoc name (jai-ts-mode-visible-locals node (treesit-node-start node))))))
     (cond
      ((jai-ts-mode-declaration-name-p node)
-      (list (cons buffer-file-name (treesit-node-start node))))
+      (list (jai-ts-mode-references--coordinate buffer-file-name (treesit-node-start node))))
      (binding
-      (when (cdr binding) (list (cons buffer-file-name (treesit-node-start (cdr binding))))))
+      (when (cdr binding) (list (jai-ts-mode-references--coordinate buffer-file-name (treesit-node-start (cdr binding))))))
      (t (mapcar #'jai-ts-mode-references--identity
                 (jai-ts-mode-targets name node jai-ts-mode-references--shared))))))
 
@@ -61,9 +65,10 @@ files reported by project.el.  Nil delegates non-local searches."
 
 (defun jai-ts-mode-references--scan (file name targets graph shared)
   "Check FILE without running file-local variables, hooks or a language server."
-  (let ((sdk jai-ts-mode-jai-directory) (roots jai-ts-mode-module-path)
-        (entry (and jai-ts-mode-entry-file (expand-file-name jai-ts-mode-entry-file)))
-        (source (get-file-buffer file)))
+  (let* ((sdk jai-ts-mode-jai-directory) (roots jai-ts-mode-module-path)
+         (entry (and jai-ts-mode-entry-file (expand-file-name jai-ts-mode-entry-file)))
+         (version (jai-ts-mode-index--version file))
+         (source (and (bufferp (car version)) (car version))))
     (when (or source (and (file-regular-p file) (file-readable-p file)))
       (with-temp-buffer
         (if source
@@ -97,7 +102,10 @@ files reported by project.el.  Nil delegates non-local searches."
        (save-excursion
          (save-restriction
            (widen)
-           (when-let* ((targets (jai-ts-mode-references--targets name node)))
+           ;; Temporary scan buffers borrow file names but never own edits.
+           (when-let* ((jai-ts-mode-index--buffers (jai-ts-mode-index--buffer-table))
+                       (jai-ts-mode-index--directories (make-hash-table :test #'equal))
+                       (targets (jai-ts-mode-references--targets name node)))
              (let* ((graph (jai-ts-mode-index--application))
                     (project (and (eq jai-ts-mode-reference-scope 'project) (project-current nil)))
                     (members (make-hash-table :test #'equal))

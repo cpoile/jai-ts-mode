@@ -49,6 +49,25 @@
             (should (gethash "g" table))
             (should-not (gethash "unsaved" table))))))))
 
+(ert-deftest jai-ts-mode-index-detached-edit-and-new-target ()
+  (dolist (source '("#import \"Alias\"; #import \"Other\";"
+                    "#import \"Other\"; #import \"Alias\";"))
+    (jai-ts-mode-test-project
+        `(("app.jai" . ,source)
+          ("modules/Lib.jai" . "f :: () {}\n")
+          ("modules/Other.jai" . "g :: () {}\n")
+          ("modules/Alias.jai" . ""))
+      (let ((alias "modules/Alias.jai"))
+        (skip-unless (ignore-errors (make-symbolic-link "Lib.jai" alias t) t))
+        (let ((buf (find-file-noselect alias)))
+          (with-current-buffer buf (goto-char 1) (insert "unsaved :: 4;\n"))
+          (should (gethash "unsaved" (jai-ts-mode-index-visible)))
+          (make-symbolic-link "Other.jai" alias t)
+          (with-current-buffer buf (insert "editing :: 1;\n"))
+          (let ((table (jai-ts-mode-index-visible)))
+            (dolist (name '("editing" "unsaved" "f" "g"))
+              (should (length= (gethash name table) 1)))))))))
+
 (ert-deftest jai-ts-mode-index-hard-links-have-distinct-edits ()
   (jai-ts-mode-test-project
       '(("app.jai" . "#import \"Lib\";")
