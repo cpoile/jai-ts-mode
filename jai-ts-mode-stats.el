@@ -75,6 +75,10 @@
                     (overlay (jai-ts-mode-index--view-overlay view)))
                 (cl-incf overlays (hash-table-count overlay))
                 (cl-incf tables (jai-ts-mode-stats--table-size overlay))
+                (when-let* ((matches (jai-ts-mode-index--view-matches view)))
+                  ;; The list points at existing names.  Only the query is copied.
+                  (cl-incf tables (+ (* 16 (length matches))
+                                     (jai-ts-mode-stats--payload (cadr matches)))))
                 (unless (gethash base bases)
                   (puthash base t bases)
                   (dolist (source (jai-ts-mode-index--base-sources base))

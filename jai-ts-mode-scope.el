@@ -92,7 +92,7 @@ When ROOT is non-nil, use it to avoid parent walks on direct body locals."
   (treesit-query-compile 'jai '((identifier) @id)))
 ;; Match declaration sites in the parser.  Walking every reference in Lisp
 ;; dominates completion and signature lookup in long procedures.
-(defvar jai-ts-mode--declarations-query
+(defvar jai-ts-mode--bindings-query
   (treesit-query-compile
    'jai '((procedure_declaration name: (identifier) @id)
           (struct_declaration name: (identifier) @id)
@@ -102,23 +102,25 @@ When ROOT is non-nil, use it to avoid parent walks on direct body locals."
           (parameter name: (identifier) @id)
           (named_return name: (identifier) @id)
           (iterator_binding (identifier) @id)
-          (polymorphic_type (identifier) @id))))
-(defvar jai-ts-mode--loops-query
-  (treesit-query-compile 'jai '((for_statement) @loop)))
+          (polymorphic_type (identifier) @id)
+          (for_statement) @loop)))
 
 (defvar-local jai-ts-mode--bindings-cache nil
   "Cached (TICK ROOT . BINDINGS) for the last queried outermost procedure.")
 
 (defun jai-ts-mode--bindings-compute (root &optional name)
   "Compute lexical bindings in ROOT, optionally restricted to NAME."
-  (let (bindings)
-    (dolist (id (treesit-query-capture
-                 root jai-ts-mode--declarations-query nil nil t))
-      (when-let* (((or (not name) (equal name (treesit-node-text id t))))
-                  (binding (jai-ts-mode--binding id t root)))
-        (push binding bindings)))
+  (let (bindings loops)
+    ;; Keep implicit bindings after explicit ones without scanning ROOT twice.
+    (dolist (capture (treesit-query-capture root jai-ts-mode--bindings-query))
+      (if (eq (car capture) 'loop)
+          (push (cdr capture) loops)
+        (when-let* ((id (cdr capture))
+                    ((or (not name) (equal name (treesit-node-text id t))))
+                    (binding (jai-ts-mode--binding id t root)))
+          (push binding bindings))))
     (when (member name '(nil "it" "it_index"))
-      (dolist (loop (treesit-query-capture root jai-ts-mode--loops-query nil nil t))
+      (dolist (loop (nreverse loops))
         (when-let* ((body (treesit-node-child-by-field-name loop "body")))
           (let* ((iterator (treesit-node-child-by-field-name loop "iterator"))
                  (binding (let ((count (treesit-node-child-count loop t))

@@ -1230,7 +1230,7 @@ With INCLUDE-CURRENT keep the whole graph in source order for shared use."
 (cl-defstruct (jai-ts-mode-index--base (:constructor jai-ts-mode-index--make-base))
   imports public sources aliases expires versions names imported modules buckets)
 (cl-defstruct (jai-ts-mode-index--view (:constructor jai-ts-mode-index--make-view))
-  base overlay)
+  base overlay matches)
 
 (defvar jai-ts-mode-index--applications
   (make-hash-table :test #'equal :weakness 'value)
@@ -1464,37 +1464,62 @@ Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
           (push name names))))
     names))
 
+(defun jai-ts-mode-index--add-locals (view locals names)
+  "Prepend LOCALS absent from VIEW to NAMES."
+  (dolist (local locals names)
+    (unless (jai-ts-mode-index-get (car local) view)
+      (push (car local) names))))
+
+(defun jai-ts-mode-index--literal-matches (view locals literal)
+  "Return matches for a single literal in `completion-regexp-list'.
+An extended literal can narrow the previous result.  Keep one
+result per immutable VIEW and always check LOCALS afresh.  Use the case
+table's canonicalization map as the key for case-insensitive matches."
+  (let* ((fold (if completion-ignore-case
+                   (char-table-extra-slot (current-case-table) 1)
+                 'sensitive))
+         (last (jai-ts-mode-index--view-matches view))
+         (narrow (and last fold (eq fold (car last))
+                      (string-prefix-p (cadr last) literal)))
+         (matches
+          (if (and narrow (equal literal (cadr last))) (cddr last)
+            (let ((found (all-completions
+                          "" (if narrow (cddr last) (jai-ts-mode-index-names view)))))
+              (setf (jai-ts-mode-index--view-matches view)
+                    (cons fold (cons (substring-no-properties literal) found)))
+              found))))
+    ;; Frontends sort and splice the returned list destructively.
+    (nconc (all-completions "" (jai-ts-mode-index--add-locals view locals nil))
+           (copy-sequence matches))))
+
 (defun jai-ts-mode-index-completion-table (view locals)
   "Return a completion table for VIEW and LOCALS, or nil if no names exist."
   (if (hash-table-p view)
-      (let ((names (hash-table-keys view)))
-        (dolist (local locals)
-          (unless (gethash (car local) view) (push (car local) names)))
-        names)
-    (let* ((base (jai-ts-mode-index--view-base view))
-           (has-any (or locals
-                        (> (hash-table-count (jai-ts-mode-index--base-imports base)) 0)
-                        (> (hash-table-count (jai-ts-mode-index--base-public base)) 0)
-                        (> (hash-table-count (jai-ts-mode-index--view-overlay view)) 0))))
-      (when has-any
-        ;; Verify overlay did not remove every name when base has only removed names.
-        (if (or locals
+      (jai-ts-mode-index--add-locals view locals (hash-table-keys view))
+    (let ((base (jai-ts-mode-index--view-base view)))
+      ;; Verify that the overlay did not remove every name.
+      (when (or locals
                 (> (+ (hash-table-count (jai-ts-mode-index--base-imports base))
                       (hash-table-count (jai-ts-mode-index--base-public base)))
                    (hash-table-count (jai-ts-mode-index--view-overlay view)))
                 (jai-ts-mode-index-names view))
-            (lambda (string pred action)
-              (if (or (eq action 'metadata) (eq (car-safe action) 'boundaries))
-                  nil
-                (let ((candidates
-                       (if (zerop (length string))
-                           (let ((all (jai-ts-mode-index-names view)))
-                             (dolist (local locals)
-                               (unless (jai-ts-mode-index-get (car local) view)
-                                 (push (car local) all)))
-                             all)
-                         (jai-ts-mode-index--bucket-names view (aref string 0) locals))))
-                  (complete-with-action action candidates string pred)))))))))
+        (lambda (string pred action)
+          (cond
+           ((or (eq action 'metadata) (eq (car-safe action) 'boundaries)) nil)
+           ((not (zerop (length string)))
+            (complete-with-action action (jai-ts-mode-index--bucket-names
+                                          view (aref string 0) locals)
+                                  string pred))
+           ((and (eq action t) (not pred) (consp completion-regexp-list)
+                 (null (cdr completion-regexp-list))
+                 (stringp (car completion-regexp-list))
+                 (let ((case-fold-search nil))
+                   (string-match-p "\\`[A-Za-z_0-9]+\\'" (car completion-regexp-list))))
+            (jai-ts-mode-index--literal-matches view locals (car completion-regexp-list)))
+           (t
+            (complete-with-action action (jai-ts-mode-index--add-locals
+                                          view locals (jai-ts-mode-index-names view))
+                                  string pred))))))))
 
 (defun jai-ts-mode-index-names (view)
   "Return unique visible names.  Treat the returned list as read-only."
