@@ -20,10 +20,10 @@
       (setq prev (treesit-node-prev-sibling prev)))
     prev))
 
-(defun jai-ts-mode-context--type (type locals &optional namespace)
+(defun jai-ts-mode-context--type (type locals &optional namespace node)
   "Resolve TYPE in LOCALS and NAMESPACE, without pointer dereferencing."
   (when (and type (not (string-prefix-p "*" type)))
-    (jai-ts-mode-types--resolve type namespace locals 0)))
+    (jai-ts-mode-types--resolve type namespace locals 0 nil node)))
 
 (defun jai-ts-mode-context--operand (lhs locals)
   "Prefer the declared type of LHS to its implicitly dereferenced members."
@@ -45,7 +45,8 @@
               (entry (jai-ts-mode-index-hydrate (car entries)))
               (type (jai-ts-mode-entry-type entry)))
         (jai-ts-mode-context--type type (jai-ts-mode-types--locals entry)
-                                   (jai-ts-mode-types--origin entry (cdr selected)))
+                                   (jai-ts-mode-types--origin entry (cdr selected))
+                                   (jai-ts-mode-types--local-node entry))
       (jai-ts-mode-types--expression lhs locals 0 0))))
 
 (defun jai-ts-mode-context--signature (expr)
@@ -72,7 +73,7 @@
     (jai-ts-mode-context--type
      (treesit-node-text (if (equal (treesit-node-type type) "named_return")
                             (treesit-node-child-by-field-name type "type") type) t)
-     (jai-ts-mode-visible-locals result (treesit-node-start result)))))
+     (jai-ts-mode-visible-locals result (treesit-node-start result)) nil result)))
 
 (defun jai-ts-mode-context-expected (expr locals)
   "Resolve the expected (MEMBERS . NAMESPACE) at EXPR in LOCALS.
@@ -85,7 +86,7 @@ Use the same neighboring syntax tokens as for a completed literal."
      ((and (member owner '("variable_declaration" "const_declaration" "ERROR"))
            (member (treesit-node-type op) '("=" ":"))
            (equal (treesit-node-type lhs) "types"))
-      (jai-ts-mode-context--type (treesit-node-text lhs t) locals))
+      (jai-ts-mode-context--type (treesit-node-text lhs t) locals nil lhs))
      ((and (member owner '("assignment_statement" "binary_expression" "ERROR"))
            (member (treesit-node-type op) '("=" "==" "!="))
            lhs

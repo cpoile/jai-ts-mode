@@ -150,6 +150,11 @@ conditional branches and incomplete syntax can give partial results.
 References may miss unresolved receivers and include more than one plausible
 overload. The source index does not run the Jai type checker.
 
+Standalone literal =#import= directives inside procedures contribute names
+to their enclosing block and nested helpers. The resolver keeps those names
+out of unrelated procedures. When multiple such imports expose a name,
+navigation can show more than one candidate.
+
 The index follows literal loads and checks nearby parent directories for
 files that load the current source. Set =jai-ts-mode-entry-file= to select
 a particular application when a file belongs to multiple builds. The index

@@ -1292,6 +1292,13 @@ With INCLUDE-CURRENT keep the whole graph in source order for shared use."
                    (setq preload (jai-ts-mode-index--exports file)))
                   (jai-ts-mode-index--observed
                    (puthash file :missing jai-ts-mode-index--observed)))))
+         ((eq (car-safe namespace) 'open)
+          (setq imported
+                (jai-ts-mode-index--imports
+                 (mapcar (lambda (spec)
+                           (jai-ts-mode-entry-create :spec spec :file buffer-file-name))
+                         (cdr namespace))
+                 nil nil)))
          ((consp namespace) (setq imported (jai-ts-mode-index--exports (cdr namespace))))
          (namespace
           (when-let* ((entry (seq-find (lambda (e) (equal namespace (jai-ts-mode-entry-name e)))
@@ -1706,6 +1713,39 @@ table's canonicalization map as the key for case-insensitive matches."
                                    (t (jai-ts-mode-index--base-expires deps))) deps entries table)))
       table)))
 
+(defvar jai-ts-mode-index--open-query
+  (treesit-query-compile
+   'jai '((block (expression_statement (import) @open)))))
+
+(defvar-local jai-ts-mode-index--open-cache nil
+  "Last procedure's import specs and block bounds, without parser nodes.")
+
+(defun jai-ts-mode-index--block-imports (root)
+  "Collect standalone imports once per ROOT, even during a reference scan."
+  (let* ((beg (treesit-node-start root)) (end (treesit-node-end root))
+         (key (list (buffer-chars-modified-tick) beg end)))
+    (unless (equal key (car jai-ts-mode-index--open-cache))
+      (let ((case-fold-search nil) imports)
+        (when (save-excursion (goto-char beg) (search-forward "#import" end t))
+          (dolist (import (treesit-query-capture root jai-ts-mode-index--open-query nil nil t))
+            (when-let* ((spec (jai-ts-mode-source-directive import))
+                        ((memq (car spec) '(module file dir)))
+                        (block (treesit-node-parent (treesit-node-parent import))))
+              (push (list (treesit-node-start block) (treesit-node-end block) spec) imports))))
+        (setq jai-ts-mode-index--open-cache (cons key (nreverse imports)))))
+    (cdr jai-ts-mode-index--open-cache)))
+
+(defun jai-ts-mode-index-local-imports (node)
+  "Return exports of standalone literal imports in blocks enclosing NODE.
+Include outer procedures.  Key the snapshot by the actual specs so edits
+inside a procedure cannot reuse the previous import's names."
+  (when-let* ((root (jai-ts-mode--binding-root node))
+              (imports (jai-ts-mode-index--block-imports root))
+              (pos (treesit-node-start node))
+              (specs (cl-loop for (beg end spec) in imports
+                              when (and (<= beg pos) (< pos end)) collect spec)))
+    (jai-ts-mode-index-view (cons 'open specs))))
+
 (defun jai-ts-mode-index--cancel ()
   (when jai-ts-mode-index--timer
     (cancel-timer jai-ts-mode-index--timer)
@@ -1746,6 +1786,7 @@ Pending input interrupts the traversal.  Completed file scans remain cached."
   (setq jai-ts-mode-index--current nil
         jai-ts-mode-index--locations nil jai-ts-mode-index--fingerprint nil
         jai-ts-mode-index--body nil
+        jai-ts-mode-index--open-cache nil
         jai-ts-mode--bindings-cache nil))
 
 (provide 'jai-ts-mode-index)

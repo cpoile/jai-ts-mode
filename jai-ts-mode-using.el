@@ -94,17 +94,21 @@ An empty ENTRIES list masks a global when promotions are ambiguous."
 
 (defun jai-ts-mode-using-view (view node pos)
   "Overlay promotions at POS near NODE without mutating the shared VIEW."
-  (if-let* ((members (jai-ts-mode-using-members node pos)))
+  (let ((imports (jai-ts-mode-index-local-imports node))
+        (members (jai-ts-mode-using-members node pos)))
+    (if (not (or imports members)) view
       (let ((overlay (copy-hash-table (if (hash-table-p view) view
                                         (jai-ts-mode-index--view-overlay view)))))
-        (maphash (lambda (name selected)
-                   (if (and (hash-table-p view) (null (car selected))) (remhash name overlay)
-                     (puthash name (car selected) overlay)))
-                 members)
+        (when imports
+          (maphash (lambda (name entries) (puthash name entries overlay)) imports))
+        (when members
+          (maphash (lambda (name selected)
+                     (if (and (hash-table-p view) (null (car selected))) (remhash name overlay)
+                       (puthash name (car selected) overlay)))
+                   members))
         (if (hash-table-p view) overlay
           (jai-ts-mode-index--make-view :base (jai-ts-mode-index--view-base view)
-                                        :overlay overlay)))
-    view))
+                                        :overlay overlay))))))
 
 (provide 'jai-ts-mode-using)
 ;;; jai-ts-mode-using.el ends here
