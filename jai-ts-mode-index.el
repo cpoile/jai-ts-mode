@@ -429,7 +429,12 @@ With VERIFY, also validate previously hydrated entries for deferred hints."
   "Return the only/except filter on a using statement or t for all names."
   (or (when-let* ((prefix (jai-ts-mode-index-child node "using_prefix")))
         (cl-loop for n in (treesit-node-children prefix t)
-                 unless (treesit-node-check n 'extra) collect (treesit-node-text n t)))
+                 unless (treesit-node-check n 'extra)
+                 collect (let ((text (treesit-node-text n t)))
+                           (if (and (equal (treesit-node-type n) "string")
+                                    (length> text 1) (string-suffix-p "\"" text))
+                               (substring text 1 -1)
+                             text))))
       t))
 
 (defun jai-ts-mode-index--scan (file &optional parser light)
@@ -808,7 +813,7 @@ Stop at EOF or a closing brace.  A BRANCH inherits the enclosing SCOPE."
           (catch 'jai-fast-fallback
             ;; These constructs can affect delimiter matching or cause
             ;; Tree-sitter to recover declarations inside skipped bodies.
-            (when (re-search-forward "#\\(?:string\\|asm\\)\\_>\\|@\"\\|\\_<ifx\\_>" nil t)
+            (when (re-search-forward "#\\(?:string\\|asm\\)\\_>\\|@[a-zA-Z0-9_]*[^a-zA-Z0-9_ \t\r\n]\\|\\_<ifx\\_>" nil t)
               (throw 'jai-fast-fallback :fallback))
             (condition-case nil
                 (progn
@@ -1011,7 +1016,11 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
       (let* ((filter (jai-ts-mode-entry-using entry))
              (spec (jai-ts-mode-entry-spec entry))
              (source (if (eq (car spec) 'using)
-                         (seq-find (lambda (e) (equal (jai-ts-mode-entry-name e) (cadr spec)))
+                         (seq-find (lambda (e)
+                                     (and (equal (jai-ts-mode-entry-name e) (cadr spec))
+                                          (or (not (eq (jai-ts-mode-entry-scope e) 'file))
+                                              (equal (jai-ts-mode-entry-file e)
+                                                     (jai-ts-mode-entry-file entry)))))
                                    aliases)
                        entry)))
         (when (and source spec (or filter (null (jai-ts-mode-entry-name entry))))
@@ -1035,13 +1044,16 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
   "Map namespace hash tables to their file-to-module-root tables.")
 
 (defun jai-ts-mode-index--exports (file &optional visited)
-  (let ((key (jai-ts-mode-index--canonical
-              file (or jai-ts-mode-index--directories
-                       (make-hash-table :test #'equal)))))
-    (prog1 (or (gethash key jai-ts-mode-index--memo)
-               (unless (member key visited)
-                 (puthash key (jai-ts-mode-index--read-exports file key visited)
-                          jai-ts-mode-index--memo)))
+  (let* ((key (jai-ts-mode-index--canonical
+               file (or jai-ts-mode-index--directories
+                        (make-hash-table :test #'equal))))
+         (cached (gethash key jai-ts-mode-index--memo :absent)))
+    ;; Nil is a valid result.  Rewalking diamonds of empty modules can
+    ;; otherwise take exponential time.
+    (prog1 (cond ((not (eq :absent cached)) cached)
+                 ((not (member key visited))
+                  (puthash key (jai-ts-mode-index--read-exports file key visited)
+                           jai-ts-mode-index--memo)))
       (jai-ts-mode-index--observe-alias file))))
 
 (defun jai-ts-mode-index--read-exports (file key &optional visited)
@@ -1066,8 +1078,20 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
                                                (let ((copy (copy-jai-ts-mode-entry e)))
                                                  (setf (jai-ts-mode-entry-module copy) file)
                                                  copy)))))
-           (own (seq-filter #'jai-ts-mode-entry-name entries)))
-      (append own (jai-ts-mode-index--imports entries own (cons key visited))))))
+           (own (seq-filter #'jai-ts-mode-entry-name entries))
+           ;; A public using can refer to an alias hidden from callers.
+           ;; Only collect its lexical environment if one actually occurs.
+           (aliases
+            (when (seq-some (lambda (e) (eq (car (jai-ts-mode-entry-spec e)) 'using)) entries)
+              (let (private shared)
+                (dolist (source closure)
+                  (dolist (e (cdr source))
+                    (when (jai-ts-mode-entry-name e)
+                      (if (eq (jai-ts-mode-entry-scope e) 'file)
+                          (push e private)
+                        (push e shared)))))
+                (nconc private shared)))))
+      (append own (jai-ts-mode-index--imports entries aliases (cons key visited))))))
 
 (defvar jai-ts-mode-index-typing nil
   "Bind non-nil to reuse dependency snapshots for interactive hints.")

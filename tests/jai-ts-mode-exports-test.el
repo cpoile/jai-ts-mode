@@ -1,0 +1,43 @@
+;;; jai-ts-mode-exports-test.el --- Re-export visibility and cost -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: MIT
+(require 'jai-ts-mode-index-test)
+
+(ert-deftest jai-ts-mode-index-filtered-reexports ()
+  (dolist (scope '("file" "module"))
+    (dolist (filter '("only(Exposed)" "only .[\"Exposed\"]" "except .[\"Extra\"]"))
+      (jai-ts-mode-test-project
+          `(("app.jai" . "#import \"Wrapper\";")
+            ("modules/Wrapper.jai" .
+             ,(format "#scope_%s Lib :: #import \"Lib\"; #scope_export using,%s Lib;"
+                      scope filter))
+            ("modules/Lib.jai" . "Exposed :: 1; Extra :: 2;"))
+        (let ((names (jai-ts-mode-index-names (jai-ts-mode-index-view))))
+          (should (member "Exposed" names))
+          (should-not (member "Extra" names))
+          (should-not (member "Lib" names)))))))
+
+(ert-deftest jai-ts-mode-index-hidden-alias-other-file ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#import \"Wrapper\";")
+        ("modules/Wrapper.jai" . "#load \"other.jai\"; using Lib;")
+        ("modules/other.jai" . "#scope_file Lib :: #import \"Lib\";")
+        ("modules/Lib.jai" . "Hidden :: 1;"))
+    (should-not (gethash "Hidden" (jai-ts-mode-index-visible)))))
+
+(ert-deftest jai-ts-mode-index-empty-export-diamonds ()
+  (let* ((depth 7)
+         (imports (lambda (i) (format "#import \"X%d\"; #import \"Y%d\";" i i)))
+         (files (cl-loop for i from 1 to depth append
+                         (cl-loop for name in '("X" "Y")
+                                  collect (cons (format "modules/%s%d.jai" name i)
+                                                (if (= i depth) "#scope_module hidden :: 1;"
+                                                  (funcall imports (1+ i)))))))
+         (reads 0) (orig (symbol-function 'jai-ts-mode-index--read-exports)))
+    (jai-ts-mode-test-project (cons (cons "app.jai" (funcall imports 1)) files)
+      (cl-letf (((symbol-function 'jai-ts-mode-index--read-exports)
+                 (lambda (&rest args) (cl-incf reads) (apply orig args))))
+        (should-not (gethash "hidden" (jai-ts-mode-index-visible)))
+        (should (= reads (* depth 2)))))))
+
+(provide 'jai-ts-mode-exports-test)
+;;; jai-ts-mode-exports-test.el ends here

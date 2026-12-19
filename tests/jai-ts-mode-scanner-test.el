@@ -28,6 +28,7 @@
     "x :: 1; #import \"unterminated"
     "x :: 1; #load \"missing.jai\""
     "f :: () { ifx flag { x = 1; } else { x = 2; } }"
+    "T :: struct { a: int; @note({) }\n#scope_file\nZ :: struct { a: int; @note(}) }\nsecret :: 1;"
     "T :: struct { value: string; @\"name\" }")
   "Inputs that require a whole-file fallback, including any earlier entries.")
 
