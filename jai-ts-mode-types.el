@@ -34,7 +34,8 @@
     (if (eq :unknown (jai-ts-mode-entry-members entry))
         (jai-ts-mode-index--read-source
          entry (lambda () (jai-ts-mode-types--read-members entry)))
-      (jai-ts-mode-entry-members entry))))
+      (when (jai-ts-mode-index--entry-current-p entry)
+        (jai-ts-mode-entry-members entry)))))
 
 (defun jai-ts-mode-local-overloads (scope name)
   "Collect direct declarations of NAME in SCOPE, including overloads."

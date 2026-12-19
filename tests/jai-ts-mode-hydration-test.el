@@ -95,5 +95,64 @@
       (kill-buffer lib)
       (should (equal '("original") (jai-ts-mode-test-candidates))))))
 
+(defun jai-ts-mode-hydration-test--doc ()
+  (plist-get (nthcdr 3 (jai-ts-mode-completion-at-point)) :company-doc-buffer))
+
+(ert-deftest jai-ts-mode-hydration-edited-prefix ()
+  (dolist (prefix '("main :: () { ru" "x :: ru;"))
+    (jai-ts-mode-test-project
+        `(("app.jai" . ,(concat "run :: (flag: bool) {} " prefix)))
+      (goto-char (point-max)) (search-backward "ru") (forward-char 2)
+      (let ((doc (jai-ts-mode-hydration-test--doc)))
+        (insert "n")
+        (should (equal "run :: (flag: bool)\napp.jai"
+                       (with-current-buffer (funcall doc "run") (buffer-string))))))))
+
+(ert-deftest jai-ts-mode-hydration-edited-anonymous-and-local ()
+  (with-temp-buffer
+    (insert "run :: (flag: bool) {} main :: () { ru; }")
+    (delay-mode-hooks (jai-ts-mode))
+    (search-backward "ru;") (forward-char 2)
+    (let ((doc (jai-ts-mode-hydration-test--doc)))
+      (search-backward "flag: bool") (replace-match "text: string")
+      (should (equal "run :: (text: string)"
+                     (with-current-buffer (funcall doc "run") (buffer-string))))))
+  (jai-ts-mode-test-project
+      '(("app.jai" . "main :: () { V :: struct { value: int; } v: V; v.val; }"))
+    (search-forward "v.val")
+    (let ((doc (jai-ts-mode-hydration-test--doc)))
+      (search-backward "value: int") (replace-match "value: string")
+      (should (equal "value: string;\napp.jai"
+                     (with-current-buffer (funcall doc "value") (buffer-string)))))))
+
+(ert-deftest jai-ts-mode-hydration-incomplete-overloads ()
+  (dolist (warm '(nil t))
+    (jai-ts-mode-test-project
+        '(("app.jai" . "#load \"lib.jai\"; A :: struct { local_field: int; }
+run :: (x: int) -> A {} main :: () { run(true). }")
+          ("lib.jai" . "B :: struct { lib_field: int; } run :: (x: bool) -> B {}"))
+      (search-forward "run(true)")
+      (let* ((jai-ts-mode-index-typing t)
+             (view (jai-ts-mode-index-view))
+             (entries (jai-ts-mode-index-get "run" view)))
+        (should (length= entries 2))
+        (when warm (should (jai-ts-mode-index-hydrate-entries entries)))
+        (write-region "// moved\nB :: struct { lib_field: int; } run :: (x: bool) -> B {}"
+                      nil "lib.jai" nil 'silent)
+        (should-not (funcall (jai-ts-mode-doc-provider view nil) "run"))
+        (backward-char)
+        (should-not (jai-ts-mode-eldoc (lambda (_) (ert-fail "Partial overload"))))
+        (forward-char 2)
+        (should-not (jai-ts-mode-completion-at-point))))))
+
+(ert-deftest jai-ts-mode-hydration-cached-members ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"lib.jai\"; main :: (v: V) { v. }")
+        ("lib.jai" . "V :: struct { old: int; }"))
+    (search-forward "v.")
+    (should (equal '("old") (nth 2 (jai-ts-mode-completion-at-point))))
+    (write-region "V :: struct { new: string; }" nil "lib.jai" nil 'silent)
+    (should-not (jai-ts-mode-completion-at-point))))
+
 (provide 'jai-ts-mode-hydration-test)
 ;;; jai-ts-mode-hydration-test.el ends here

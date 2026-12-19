@@ -42,19 +42,19 @@
               (t t)))))
 
 (defun jai-ts-mode-call-filter (entries call locals)
-  "Narrow overloaded ENTRIES with known arguments, retaining uncertain cases."
-  (if (or (not (cdr entries)) (not (equal (treesit-node-type call) "call_expression"))) entries
-    (jai-ts-mode-index-hydrate-entries entries)
-    (let ((args (jai-ts-mode-call--arguments call)))
-      (or (seq-filter
-           (lambda (entry)
-             (let ((params (jai-ts-mode-entry-parameters entry)))
-               (cl-loop for (name . value) in args for i from 0
-                        for p = (jai-ts-mode-call--parameter params name i)
-                        always (and p (jai-ts-mode-call--compatible
-                                       (jai-ts-mode-call--known-type value locals) (nth 3 p))))))
-           entries)
-          entries))))
+  "Verify all ENTRIES before narrowing overloads with known arguments."
+  (when (jai-ts-mode-index-hydrate-entries entries t)
+    (if (or (not (cdr entries)) (not (equal (treesit-node-type call) "call_expression"))) entries
+      (let ((args (jai-ts-mode-call--arguments call)))
+        (or (seq-filter
+             (lambda (entry)
+               (let ((params (jai-ts-mode-entry-parameters entry)))
+                 (cl-loop for (name . value) in args for i from 0
+                          for p = (jai-ts-mode-call--parameter params name i)
+                          always (and p (jai-ts-mode-call--compatible
+                                         (jai-ts-mode-call--known-type value locals) (nth 3 p))))))
+             entries)
+            entries)))))
 
 (defun jai-ts-mode-call--type-pattern (type)
   "Split TYPE into (NAME . WRAPPERS), one character per pointer or array."

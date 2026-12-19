@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: MIT
 ;;; Code:
 
-(require 'jai-ts-mode-types)
+(require 'jai-ts-mode-context)
 
 (defun jai-ts-mode-doc-signature (entry &optional index named)
   "Format ENTRY, highlighting the argument selected by INDEX or NAMED."
@@ -33,11 +33,23 @@
                  (and file (propertize (file-name-nondirectory file) 'face 'shadow))))
      "\n")))
 
-(defun jai-ts-mode-doc-provider (table locals)
+(defun jai-ts-mode-doc--refresh (name start)
+  "Resolve NAME again at the edited completion prefix START."
+  (save-excursion
+    (goto-char start)
+    (let* ((jai-ts-mode-index-typing t)
+           (locals (jai-ts-mode-visible-locals (treesit-node-at (point) 'jai) (point))))
+      (if (eq (char-before) ?.)
+          (jai-ts-mode-index-get name (jai-ts-mode-context-at-dot (1- (point)) locals))
+        (jai-ts-mode-types--lookup name nil locals)))))
+
+(defun jai-ts-mode-doc-provider (table locals &optional start)
   "Return a lazy documentation callback for TABLE and LOCALS.
-Keep markers instead of parser nodes across edits to the completion prefix."
+After an edit, resolve at prefix START instead of reusing old declarations."
   (let ((source (current-buffer))
-        (positions (mapcar (lambda (b) (cons (car b) (and (cdr b) (copy-marker (treesit-node-start (cdr b)) t))))
+        (tick (buffer-chars-modified-tick))
+        (prefix (and start (copy-marker start)))
+        (positions (mapcar (lambda (b) (cons (car b) (and (cdr b) (treesit-node-start (cdr b)))))
                            locals)))
     (lambda (name)
       (when (buffer-live-p source)
@@ -46,11 +58,14 @@ Keep markers instead of parser nodes across edits to the completion prefix."
             (widen)
             (let* ((binding (assoc name positions))
                    (entries
-                    (if (not binding) (jai-ts-mode-index-get name table)
-                      (when-let* ((pos (cdr binding)) ((< pos (point-max)))
-                                  (id (treesit-node-at pos 'jai))
-                                  ((equal name (treesit-node-text id t))))
-                        (jai-ts-mode-types--lookup name nil (list (cons name id)))))))
+                    (cond
+                     ((/= tick (buffer-chars-modified-tick))
+                      (and prefix (treesit-parser-list nil 'jai)
+                           (jai-ts-mode-doc--refresh name prefix)))
+                     ((not binding) (jai-ts-mode-index-get name table))
+                     ((cdr binding)
+                      (let ((id (treesit-node-at (cdr binding) 'jai)))
+                        (jai-ts-mode-types--lookup name nil (list (cons name id))))))))
               (when-let* ((details (jai-ts-mode-index-hydrate-entries entries t)))
                 (let ((text (mapconcat #'jai-ts-mode-doc--format details "\n\n")))
                   (with-current-buffer (get-buffer-create " *jai-completion-doc*")

@@ -398,7 +398,8 @@ For other modes, parse a temporary copy without changing BUFFER."
 
 (defun jai-ts-mode-index-hydrate-entries (entries &optional verify)
   "Return hydrated ENTRIES, omitting unavailable details.
-With VERIFY, also validate previously hydrated entries for deferred hints."
+With VERIFY, return nil unless the entire set is current and complete.
+Dropping stale candidates could make an ambiguous overload look unique."
   (let (pending)
     (dolist (e entries)
       (when (and e (eq :unknown (jai-ts-mode-entry-line e)))
@@ -412,18 +413,19 @@ With VERIFY, also validate previously hydrated entries for deferred hints."
           (dolist (e pending)
             (push e (gethash (jai-ts-mode-entry-version e) groups)))
           (maphash (lambda (_ group) (jai-ts-mode-index--hydrate-group group)) groups))))
-    (if (or pending verify)
-        ;; Consecutive overloads commonly share one source.
-        (let (checked (current t))
-          (seq-filter
-           (lambda (e)
-             (when (and e (numberp (jai-ts-mode-entry-line e)))
-               (when (and verify (not (eq checked (jai-ts-mode-entry-version e))))
-                 (setq checked (jai-ts-mode-entry-version e)
-                       current (jai-ts-mode-index--entry-current-p e)))
-               current))
-           entries))
-      entries)))
+    (cond
+     (verify
+      ;; Consecutive overloads commonly share one source.
+      (when (cl-loop with checked = :unchecked
+                     for e in entries
+                     for version = (and e (jai-ts-mode-entry-version e))
+                     always (and e (numberp (jai-ts-mode-entry-line e))
+                                 (or (eq checked version)
+                                     (progn (setq checked version)
+                                            (jai-ts-mode-index--entry-current-p e)))))
+        entries))
+     (pending (seq-filter (lambda (e) (and e (numberp (jai-ts-mode-entry-line e)))) entries))
+     (t entries))))
 
 (defun jai-ts-mode-index-using (node)
   "Return the only/except filter on a using statement or t for all names."

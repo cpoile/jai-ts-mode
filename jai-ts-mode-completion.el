@@ -82,7 +82,7 @@
     (when candidates
       (list start end candidates :exclusive 'no
             :company-doc-buffer
-            (jai-ts-mode-doc-provider table (unless member locals))
+            (jai-ts-mode-doc-provider table (unless member locals) start)
             :annotation-function
             (lambda (s)
               (if (and (not member) (assoc s locals)) "  local"
