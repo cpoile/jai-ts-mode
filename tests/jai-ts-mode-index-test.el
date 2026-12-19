@@ -1,6 +1,7 @@
 ;;; jai-ts-mode-index-test.el --- Source visibility tests -*- lexical-binding: t; -*-
 (require 'ert)
 (require 'jai-ts-mode)
+(require 'jai-ts-mode-index)
 
 (defmacro jai-ts-mode-test-project (files &rest body)
   "Run BODY in the first source buffer in a temporary project of FILES."

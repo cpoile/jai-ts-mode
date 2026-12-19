@@ -1,6 +1,7 @@
 ;;; jai-ts-mode-xref-test.el --- Jai module and source navigation -*- lexical-binding: t; -*-
 (require 'ert)
 (require 'jai-ts-mode)
+(require 'jai-ts-mode-index)
 (require 'xref)
 
 (defun jai-ts-mode-test--lookup (text)

@@ -1,0 +1,51 @@
+;;; jai-ts-mode-tools.el --- Optional source tools for Jai -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: MIT
+;;; Code:
+
+(defcustom jai-ts-mode-enable-tools t
+  "Enable source tools when entering Jai mode.
+Use `jai-ts-mode-tools-mode' to toggle them in the current buffer."
+  :type 'boolean :group 'jai-ts)
+
+(defcustom jai-ts-mode-enable-xref t
+  "Install Jai source navigation when enabling source tools."
+  :type 'boolean :group 'jai-ts)
+(defcustom jai-ts-mode-enable-completion t
+  "Install completion at point when enabling source tools."
+  :type 'boolean :group 'jai-ts)
+(defcustom jai-ts-mode-enable-eldoc t
+  "Install Eldoc signatures when enabling source tools."
+  :type 'boolean :group 'jai-ts)
+
+(defconst jai-ts-mode-tools--directory
+  (file-name-directory (or load-file-name buffer-file-name)))
+
+(declare-function jai-ts-mode-index-warm "jai-ts-mode-index" ())
+(declare-function jai-ts-mode-index-stop "jai-ts-mode-index" ())
+(declare-function jai-ts-mode-completion-at-point "jai-ts-mode-completion" ())
+(declare-function jai-ts-mode-eldoc "jai-ts-mode-eldoc" (callback &rest ignored))
+(declare-function jai-ts-mode-xref-backend "jai-ts-mode-xref" ())
+
+(define-minor-mode jai-ts-mode-tools-mode
+  "Toggle Jai source navigation, completion, documentation and idle indexing."
+  :group 'jai-ts
+  (remove-hook 'completion-at-point-functions #'jai-ts-mode-completion-at-point t)
+  (remove-hook 'eldoc-documentation-functions #'jai-ts-mode-eldoc t)
+  (remove-hook 'xref-backend-functions #'jai-ts-mode-xref-backend t)
+  (when (featurep 'jai-ts-mode-index) (jai-ts-mode-index-stop))
+  (when jai-ts-mode-tools-mode
+    (let ((load-path (cons jai-ts-mode-tools--directory load-path)))
+      (when jai-ts-mode-enable-xref
+        (require 'jai-ts-mode-xref)
+        (add-hook 'xref-backend-functions #'jai-ts-mode-xref-backend nil t))
+      (when jai-ts-mode-enable-completion
+        (require 'jai-ts-mode-completion)
+        (add-hook 'completion-at-point-functions #'jai-ts-mode-completion-at-point nil t))
+      (when jai-ts-mode-enable-eldoc
+        (require 'jai-ts-mode-eldoc)
+        (add-hook 'eldoc-documentation-functions #'jai-ts-mode-eldoc nil t))
+      (when (or jai-ts-mode-enable-completion jai-ts-mode-enable-eldoc)
+        (jai-ts-mode-index-warm)))))
+
+(provide 'jai-ts-mode-tools)
+;;; jai-ts-mode-tools.el ends here

@@ -176,7 +176,7 @@ Use an absolute local path for custom build layouts."
                    (treesit-node-text (treesit-node-child-by-field-name value "type") t)))
        :parameters (and proc (jai-ts-mode-index--parameters proc))
        :result (and proc (treesit-node-text (treesit-node-child-by-field-name proc "result") t))
-       :doc (and proc (jai-ts-mode-index--doc node))))))
+       :doc (jai-ts-mode-index--doc node)))))
 
 (defun jai-ts-mode-index--scan (file)
   "Collect declarations in source order, retaining no parser nodes."
@@ -563,6 +563,17 @@ Pending input interrupts the traversal.  Completed file scans remain cached."
                                  (condition-case nil (jai-ts-mode-index-visible) (file-error nil))))
                      (jai-ts-mode-index-warm))))))
            (current-buffer)))))
+
+(defun jai-ts-mode-index-stop ()
+  "Release the current buffer's editing snapshots and idle hooks."
+  (jai-ts-mode-index--cancel)
+  (remove-hook 'window-buffer-change-functions #'jai-ts-mode-index--on-display t)
+  (remove-hook 'after-change-functions #'jai-ts-mode-index--changed t)
+  (remove-hook 'kill-buffer-hook #'jai-ts-mode-index--cancel t)
+  (remove-hook 'change-major-mode-hook #'jai-ts-mode-index--cancel t)
+  (setq jai-ts-mode-index--snapshots nil jai-ts-mode-index--current nil
+        jai-ts-mode-index--locations nil jai-ts-mode-index--fingerprint nil
+        jai-ts-mode-index--body nil))
 
 (provide 'jai-ts-mode-index)
 ;;; jai-ts-mode-index.el ends here

@@ -3,11 +3,7 @@
 ;;; Code:
 
 (require 'eldoc)
-(require 'jai-ts-mode-types)
-
-(defcustom jai-ts-mode-enable-eldoc t
-  "Offer call signatures through Eldoc in new Jai buffers."
-  :type 'boolean :group 'jai-ts)
+(require 'jai-ts-mode-doc)
 
 (defun jai-ts-mode-eldoc--fallback ()
   "Find the nearest enclosing call and its current argument.
@@ -69,22 +65,6 @@ Use delimiter state even when an unfinished call parses as an ERROR."
           (when (equal (treesit-node-type callee) "identifier")
             (list callee index named)))))))
 
-(defun jai-ts-mode-eldoc--render (entry index named)
-  "Format ENTRY, highlighting the argument selected by INDEX or NAMED."
-  (let* ((params (jai-ts-mode-entry-parameters entry))
-         (vararg (seq-position params t (lambda (p _) (nth 2 p))))
-         (active (cond (named (assoc named params))
-                       ((and vararg (>= index vararg)) (nth vararg params))
-                       (t (nth index params))))
-         (result (jai-ts-mode-entry-result entry)))
-    (concat (propertize (jai-ts-mode-entry-name entry) 'face 'font-lock-function-name-face)
-            " :: ("
-            (mapconcat (lambda (p)
-                         (if (eq p active)
-                             (propertize (cadr p) 'face 'eldoc-highlight-function-argument)
-                           (cadr p))) params ", ")
-            ")" (when result (concat " -> " result)))))
-
 (defun jai-ts-mode-eldoc--entries (callee)
   "Collect overloads in the nearest binding scope of CALLEE."
   (let* ((name (treesit-node-text callee t))
@@ -110,7 +90,7 @@ Use delimiter state even when an unfinished call parses as an ERROR."
             (let ((doc (and (not (cdr entries)) (jai-ts-mode-entry-doc (car entries)))))
               (funcall callback
                        (concat (mapconcat (lambda (entry)
-                                            (apply #'jai-ts-mode-eldoc--render entry (cdr call)))
+                                            (apply #'jai-ts-mode-doc-signature entry (cdr call)))
                                           entries "\n")
                                (when doc (concat "\n" doc))))
               t)))))))

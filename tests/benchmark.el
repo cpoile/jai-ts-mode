@@ -2,6 +2,7 @@
 ;; SPDX-License-Identifier: MIT
 
 (require 'jai-ts-mode)
+(require 'jai-ts-mode-index)
 
 (defun jai-ts-mode-bench--measure (label repeats fn)
   (garbage-collect)

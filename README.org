@@ -93,8 +93,18 @@ to =nil= before entering the mode to disable it.  To delegate unresolved
 definitions and non-local references, set =jai-ts-mode-xref-fallback-backend=
 to another xref backend symbol in a mode hook.
 
+** Optional source tools
+Set =(setq jai-ts-mode-enable-tools nil)= before opening Jai files to keep
+only the core editing mode. This skips the source index and its idle scan,
+xref, completion and Eldoc. Toggle the tools for a single buffer with
+=M-x jai-ts-mode-tools-mode=. Individual provider settings still apply.
+
 ** Completion and signatures
 Use =M-TAB= (=completion-at-point=) or your preferred completion frontend.
+Completion frontends that support =:company-doc-buffer= can display the
+selected declaration, overloads and attached comments on demand. For example,
+enable =corfu-popupinfo-mode= if you use Corfu.
+
 The mode offers local names, declarations from loaded files, visible imports,
 Preload names, and literal module and file paths. After a dot it offers
 namespace exports or known struct and enum members. =M-.= uses the same

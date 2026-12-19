@@ -2,11 +2,7 @@
 ;; SPDX-License-Identifier: MIT
 ;;; Code:
 
-(require 'jai-ts-mode-types)
-
-(defcustom jai-ts-mode-enable-completion t
-  "Offer completion at point in new Jai buffers."
-  :type 'boolean :group 'jai-ts)
+(require 'jai-ts-mode-doc)
 
 (defun jai-ts-mode-completion--module-names (dir)
   "Find single-file and directory-style modules in DIR."
@@ -86,6 +82,8 @@
         (unless (gethash (car local) table) (push (car local) names))))
     (when names
       (list start end names :exclusive 'no
+            :company-doc-buffer
+            (jai-ts-mode-doc-provider table (unless member locals))
             :annotation-function
             (lambda (s)
               (if (and (not member) (assoc s locals)) "  local"

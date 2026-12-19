@@ -53,26 +53,13 @@
   :prefix "jai-ts-"
   :group 'languages)
 
-(defcustom jai-ts-mode-enable-xref t
-  "Whether to install the built-in xref backend in new Jai buffers."
-  :type 'boolean
-  :group 'jai-ts)
-
-(declare-function jai-ts-mode-index-warm "jai-ts-mode-index" ())
-(defvar jai-ts-mode-enable-completion)
-(declare-function jai-ts-mode-completion-at-point "jai-ts-mode-completion" ())
-(defvar jai-ts-mode-enable-eldoc)
-(declare-function jai-ts-mode-eldoc "jai-ts-mode-eldoc" (callback &rest ignored))
-(declare-function jai-ts-mode-xref-backend "jai-ts-mode-xref" ())
+(defvar jai-ts-mode-enable-tools)
+(declare-function jai-ts-mode-tools-mode "jai-ts-mode-tools" (&optional arg))
 ;; Also support loading the checkout directly with `load-file'.
 (let ((load-path (if load-file-name
                      (cons (file-name-directory load-file-name) load-path)
                    load-path)))
-  (require 'jai-ts-mode-scope)
-  (require 'jai-ts-mode-index)
-  (require 'jai-ts-mode-xref)
-  (require 'jai-ts-mode-eldoc)
-  (require 'jai-ts-mode-completion))
+  (require 'jai-ts-mode-tools))
 
 (defcustom jai-ts-mode-hook nil
   "Hook run after entering `jai-ts-mode`."
@@ -442,14 +429,7 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
                                       eos)))))))
 
     (treesit-major-mode-setup)
-    (when (or jai-ts-mode-enable-completion jai-ts-mode-enable-eldoc)
-      (jai-ts-mode-index-warm))
-    (when jai-ts-mode-enable-completion
-      (add-hook 'completion-at-point-functions #'jai-ts-mode-completion-at-point nil t))
-    (when jai-ts-mode-enable-eldoc
-      (add-hook 'eldoc-documentation-functions #'jai-ts-mode-eldoc nil t))
-    (when jai-ts-mode-enable-xref
-      (add-hook 'xref-backend-functions #'jai-ts-mode-xref-backend nil t))
+    (when jai-ts-mode-enable-tools (jai-ts-mode-tools-mode 1))
     (add-hook 'jit-lock-after-change-extend-region-functions
               #'jai-ts-mode--extend-font-lock-region-for-static-if nil t)))
 
