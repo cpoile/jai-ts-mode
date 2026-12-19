@@ -72,4 +72,17 @@ main :: () { foo :: () -> A {} foo :: (x:int) -> B {} foo().| }")
     (delay-mode-hooks (jai-ts-mode))
     (should-not (jai-ts-mode-test-candidates))))
 
+(ert-deftest jai-ts-mode-types-loaded-factory ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"factory.jai\"; T :: struct { first: int; } main :: () { make().| }")
+        ("factory.jai" . "make :: () -> T {}"))
+    (should (equal '("first") (jai-ts-mode-test-candidates))))
+  (dolist (expr '("make()." "M.make()."))
+    (jai-ts-mode-test-project
+        `(("app.jai" . ,(concat "using M :: #import \"Lib\"; main :: () { " expr "| }"))
+          ("modules/Lib.jai" . "#load \"factory.jai\"; #scope_module T :: struct { first: int; }")
+          ("modules/factory.jai" . "make :: () -> T {}"))
+      (should (equal '("first") (jai-ts-mode-test-candidates)))
+      (should-not (gethash "T" (jai-ts-mode-index-visible "M"))))))
+
 (provide 'jai-ts-mode-types-test)

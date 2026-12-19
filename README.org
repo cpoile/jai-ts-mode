@@ -1,6 +1,6 @@
 * jai-ts-mode
 A tree-sitter major mode for Emacs >= 29.1 providing syntax highlighting,
-indentation, Imenu, structural navigation, and xref for Jai.
+indentation, Imenu, structural navigation, xref, completion and Eldoc for Jai.
 
 #+ATTR_HTML: :clear right
 [[images/example-highlighting.png]]
@@ -46,8 +46,8 @@ With =use-package=:
   :mode "\\.jai\\'")
 #+end_src
 
-For a manual installation, keep =jai-ts-mode.el= and =jai-ts-mode-xref.el=
-together in the same directory and add it to the load path.
+For a manual installation, keep all =jai-ts-mode*.el= files together and
+add the checkout directory to the load path.
 
 #+begin_src elisp
 (add-to-list 'load-path "/path/to/jai-ts-mode")
@@ -93,6 +93,37 @@ to =nil= before entering the mode to disable it.  To delegate unresolved
 definitions and non-local references, set =jai-ts-mode-xref-fallback-backend=
 to another xref backend symbol in a mode hook.
 
+** Completion and signatures
+Use =M-TAB= (=completion-at-point=) or your preferred completion frontend.
+The mode offers local names, declarations from loaded files, visible imports,
+Preload names, and literal module and file paths. After a dot it offers
+namespace exports or known struct and enum members. =M-.= uses the same
+member information. No language server or compiler process is started.
+
+With =eldoc-mode= enabled, a call shows its signatures and highlights the
+current positional, named or variadic argument. An unambiguous signature
+can also show the comment immediately above its declaration.
+
+The resolver follows concrete annotations, pointers, indexed arrays,
+struct literals, casts, simple local initializers and known return types.
+It skips ambiguous return types. Generic instantiation, generated declarations,
+conditional branches, promoted fields and incomplete syntax can give partial
+results. This is a source index and does not run the Jai type checker.
+
+The index follows literal loads and checks nearby parent directories for
+files that load the current source. Set =jai-ts-mode-entry-file= to select
+a particular application when a file belongs to multiple builds. The index
+checks file, module and export scope and recognizes =using,only= and
+=using,except=. It reads visiting buffers before files on disk. Editing hints
+reuse dependency data for about three seconds and may refresh during idle
+time. Explicit jumps recheck the source files. Opening a local file schedules
+an interruptible idle scan. A first lookup can pay the indexing cost if it
+runs before that scan finishes.
+
+Set =jai-ts-mode-enable-completion= or =jai-ts-mode-enable-eldoc= to =nil=
+before entering the mode to disable either provider independently. Neither
+option changes the global completion or Eldoc settings.
+
 ** Features & optional bindings
 - Defun, sexp, list, and sentence structural navigation via
   =treesit-thing-settings= on Emacs 30+, plus =jai-ts-mode--prev-defun= /
@@ -125,5 +156,14 @@ For sticky function headers with [[https://github.com/alphapapa/topsy.el][topsy.
 ** Testing
 Run the ERT suite with the compiled parser installed:
 #+begin_src sh
-emacs -Q --batch -L . -l tests/jai-ts-mode-test.el -l tests/jai-ts-mode-xref-test.el -f ert-run-tests-batch-and-exit
+emacs -Q --batch -l tests/run.el
+#+end_src
+
+To measure cold, warm and edited lookups, pass a local source and the literal
+prefix of a resolvable call, ending just after the opening parenthesis.
+The benchmark edits a temporary buffer in memory. It times the providers,
+excluding completion frontend rendering and Emacs startup.
+
+#+begin_src sh
+emacs -Q --batch -L . -l tests/benchmark.el /path/to/main.jai 'print('
 #+end_src

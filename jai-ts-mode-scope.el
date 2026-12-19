@@ -73,22 +73,27 @@ An absent OWNER means the name is also visible to nested procedures."
       (when scope
         (list name id (or start (treesit-node-start scope)) (treesit-node-end scope) owner)))))
 
+(defvar jai-ts-mode--identifiers-query
+  (treesit-query-compile 'jai '((identifier) @id)))
+(defvar jai-ts-mode--loops-query
+  (treesit-query-compile 'jai '((for_statement) @loop)))
+
 (defun jai-ts-mode--bindings (root &optional name)
   "Collect lexical bindings in ROOT, optionally restricted to NAME.
 Inner scopes take precedence.  Implicit iterators mask outer variables."
   (let (bindings)
     (dolist (id (treesit-query-capture
                  root (if name `(((identifier) @id (:equal @id ,name)))
-                        '((identifier) @id)) nil nil t))
+                        jai-ts-mode--identifiers-query) nil nil t))
       (when-let* ((binding (jai-ts-mode--binding id)))
         (push binding bindings)))
     (when (member name '(nil "it" "it_index"))
-      (dolist (loop (treesit-query-capture root '((for_statement) @loop) nil nil t))
+      (dolist (loop (treesit-query-capture root jai-ts-mode--loops-query nil nil t))
         (when-let* ((body (treesit-node-child-by-field-name loop "body")))
           (let* ((iterator (treesit-node-child-by-field-name loop "iterator"))
                  (binding (seq-find (lambda (n) (equal (treesit-node-type n) "iterator_binding"))
                                     (treesit-node-children loop t)))
-                 (count (if binding (length (treesit-query-capture binding '((identifier) @i))) 0)))
+                 (count (if binding (length (treesit-query-capture binding jai-ts-mode--identifiers-query)) 0)))
             (dolist (implicit (append (when (zerop count) '("it"))
                                       (when (and (< count 2)
                                                  (not (equal (treesit-node-type iterator) "range_expression")))

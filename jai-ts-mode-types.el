@@ -47,10 +47,11 @@
 
 (defun jai-ts-mode-types--origin (entry namespace)
   "Resolve type names relative to their declaring module."
-  (or namespace
-      (when-let* ((file (jai-ts-mode-entry-file entry))
-                  ((not (equal file buffer-file-name))))
-        (cons 'module file))))
+  (let ((root (or (jai-ts-mode-entry-module entry)
+                  (pcase (car-safe namespace)
+                    ('module (cdr namespace))
+                    ('inside (nth 1 namespace))))))
+    (when root (list 'inside root (jai-ts-mode-entry-file entry)))))
 
 (defun jai-ts-mode-types--lookup (name namespace locals)
   "Resolve NAME without falling through a shadowing lexical binding."
@@ -80,7 +81,8 @@
                      (cons 'module file))))
              (entries (and (or (not alias) ns) (jai-ts-mode-types--lookup name ns locals))))
         (when (length= entries 1)
-          (cons (jai-ts-mode-types--members (car entries)) ns))))))
+          (cons (jai-ts-mode-types--members (car entries))
+                (jai-ts-mode-types--origin (car entries) ns)))))))
 
 (defun jai-ts-mode-types--expression (node locals indices depth)
   "Return (MEMBERS . NAMESPACE) for NODE, bounding initializer recursion."
@@ -134,7 +136,8 @@
                    (jai-ts-mode-types--expression
                     value (jai-ts-mode-visible-locals value (treesit-node-start value))
                     indices (1+ depth)))))
-              ((zerop indices) (cons (jai-ts-mode-types--members entry) ns))))))))))
+              ((zerop indices) (cons (jai-ts-mode-types--members entry)
+                                     (jai-ts-mode-types--origin entry ns)))))))))))
 
 (defun jai-ts-mode-types-at-dot (dot locals)
   "Find the complete receiver ending before DOT, even during error recovery."

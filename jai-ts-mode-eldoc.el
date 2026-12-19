@@ -88,13 +88,15 @@ Use delimiter state even when an unfinished call parses as an ERROR."
 (defun jai-ts-mode-eldoc--entries (callee)
   "Collect overloads in the nearest binding scope of CALLEE."
   (let* ((name (treesit-node-text callee t))
-         (local (car (jai-ts-mode-local-occurrences callee)))
+         (binding (unless (equal (treesit-node-field-name callee) "member")
+                    (assoc name (jai-ts-mode-visible-locals callee (treesit-node-start callee)))))
+         (local (cdr binding))
          (parent (treesit-node-parent callee))
          (scope (cond (local (treesit-node-parent (treesit-node-parent local)))
                       ((equal (treesit-node-type parent) "ERROR") parent)))
          (matches (and scope (jai-ts-mode-local-overloads scope name))))
     (seq-filter (lambda (e) (equal (jai-ts-mode-entry-kind e) "procedure_declaration"))
-                (if (or local matches) matches (jai-ts-mode-types-lookup name callee)))))
+                (if (or binding matches) matches (jai-ts-mode-types-lookup name callee)))))
 
 (defun jai-ts-mode-eldoc (callback &rest _ignored)
   "Send the enclosing Jai call's signatures and documentation to CALLBACK."
