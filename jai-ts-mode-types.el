@@ -178,6 +178,14 @@
         ("parenthesized_expression"
          (jai-ts-mode-types--expression (treesit-node-child node 0 t) locals indices (1+ depth) slot))
         ("index_expression" (recur (field node "object") (1+ indices)))
+        ("unary_expression"
+         (pcase (treesit-node-text (field node "operator") t)
+           ("<<" (recur (field node "operand") (1+ indices)))
+           ("*" (recur (field node "operand") (max 0 (1- indices))))))
+        ((and "member_expression" (guard (jai-ts-mode-index-child node "postfix_dereference")))
+         (recur (field node "object") (1+ indices)))
+        ("array_type"
+         (jai-ts-mode-types--resolve (treesit-node-text node t) nil locals indices))
         ((or "cast_expression" "struct_literal")
          (jai-ts-mode-types--resolve (treesit-node-text (field node "type") t) nil locals indices))
         ("call_expression"
@@ -190,15 +198,20 @@
                                            (jai-ts-mode-call-filter (car selected) node locals))
                                  for result = (nth (or slot 0) (jai-ts-mode-entry-returns e))
                                  for generic = (jai-ts-mode-call-generic e node result indices)
-                                 collect (if generic
-                                             (let* ((key (cons (treesit-node-start (car generic)) (cdr generic)))
-                                                    (cached (gethash key evaluated 'unknown)))
-                                               (if (eq cached 'unknown)
-                                                   (puthash key (recur (car generic) (cdr generic)) evaluated)
-                                                 cached))
+                                 ;; A void overload cannot provide a receiver.
+                                 when (jai-ts-mode-entry-result e)
+                                 collect (cond
+                                          ((eq generic :unresolved) nil)
+                                          (generic
+                                           (let* ((key (cons (treesit-node-start (car generic)) (cdr generic)))
+                                                  (cached (gethash key evaluated 'unknown)))
+                                             (if (eq cached 'unknown)
+                                                 (puthash key (recur (car generic) (cdr generic)) evaluated)
+                                               cached)))
+                                          (t
                                            (jai-ts-mode-types--resolve
                                             result (jai-ts-mode-types--origin e (cdr selected))
-                                            (jai-ts-mode-types--locals e) indices))))))
+                                            (jai-ts-mode-types--locals e) indices)))))))
            (when (length= types 1) (car types))))
         ((or "identifier" "member_expression")
          (if-let* ((iter (jai-ts-mode-types--iterator node locals)))

@@ -56,24 +56,47 @@
            entries)
           entries))))
 
+(defun jai-ts-mode-call--type-pattern (type)
+  "Split TYPE into (NAME . WRAPPERS), one character per pointer or array."
+  (let ((text (replace-regexp-in-string (rx (+ space)) "" type)))
+    (when (string-match (rx bos (group (* (or "*" (seq "[" (* (not (any "]"))) "]"))))
+                            (group (? "$") (+ (any alnum "_"))) eos)
+                        text)
+      (cons (match-string 2 text)
+            (replace-regexp-in-string (rx "[" (* (not (any "]"))) "]") "a" (match-string 1 text))))))
+
+(defun jai-ts-mode-call--binding (params name)
+  "Find the parameter binding NAME and the depth of its type variable.
+Return :unresolved for unsupported bindings such as Box($T)."
+  (let ((case-fold-search nil)
+        (variable (rx "$" (* space) (literal name) (or eos (not (any alnum "_"))))))
+    (cl-loop for param in params
+             for type = (nth 3 param)
+             if (and (equal (car param) name) (string-prefix-p "$" (nth 1 param)))
+             return (if (equal type "Type") (cons param 0) :unresolved)
+             else if (and type (string-match-p variable type))
+             return (let ((pattern (jai-ts-mode-call--type-pattern type)))
+                      (if (equal (car pattern) (concat "$" name))
+                          (cons param (length (cdr pattern)))
+                        :unresolved)))))
+
 (defun jai-ts-mode-call-generic (entry call result indices)
-  "Map a direct polymorphic RESULT to its actual argument and subscript count.
-Handle T, *T and []T results bound by $T, *$T and []$T parameters."
-  (when (and result (string-match (rx bos (group (* (or "*" "[]"))) (group (+ (any alnum "_"))) eos)
-                                  result))
-    (let* ((prefix (match-string 1 result))
-           (name (match-string 2 result))
-           (params (jai-ts-mode-entry-parameters (jai-ts-mode-index-hydrate entry)))
-           (wrappers (replace-regexp-in-string (rx "[]") "a" prefix))
-           (remaining (substring wrappers (min (length wrappers) indices))))
-      (unless (string-match-p "a" remaining)
-        (cl-loop for (key . value) in (jai-ts-mode-call--arguments call) for i from 0
-                 for param = (jai-ts-mode-call--parameter params key i)
-                 for type = (nth 3 param)
-                 when (and type (member type (list (concat "$" name) (concat "*$" name)
-                                                   (concat "[]$" name))))
-                 return (cons value (+ (max 0 (- indices (length wrappers)))
-                                       (if (string-prefix-p "$" type) 0 1))))))))
+  "Map a polymorphic RESULT to (ARGUMENT . SUBSCRIPTS) at CALL.
+Return nil for a concrete return and :unresolved for a type variable
+that cannot yield members.  Never look up such a variable as a global."
+  (when-let* ((result)
+              (params (jai-ts-mode-entry-parameters entry))
+              (pattern (jai-ts-mode-call--type-pattern result))
+              (binding (jai-ts-mode-call--binding params (car pattern))))
+    (let* ((wrappers (cdr pattern))
+           (consumed (min (length wrappers) indices)))
+      (or (and (consp binding)
+               ;; Remaining pointers are transparent to member access.
+               (not (string-match-p "a" wrappers consumed))
+               (cl-loop for (key . value) in (jai-ts-mode-call--arguments call) for i from 0
+                        when (and value (eq (car binding) (jai-ts-mode-call--parameter params key i)))
+                        return (cons value (+ (- indices consumed) (cdr binding)))))
+          :unresolved))))
 
 (provide 'jai-ts-mode-call)
 ;;; jai-ts-mode-call.el ends here
