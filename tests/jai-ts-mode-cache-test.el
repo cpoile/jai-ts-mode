@@ -100,6 +100,17 @@
                      (mapcar (lambda (e) (file-name-nondirectory (jai-ts-mode-entry-file e)))
                              (gethash "f" (jai-ts-mode-index-visible))))))))
 
+(ert-deftest jai-ts-mode-cache-cycle-overload-order ()
+  (jai-ts-mode-test-project
+      '(("a.jai" . "#load \"b.jai\";")
+        ("b.jai" . "#load \"c.jai\"; f :: (x: int) {}")
+        ("c.jai" . "#load \"a.jai\"; f :: (x: string) {}"))
+    (let ((jai-ts-mode-index-typing t))
+      (with-current-buffer (find-file-noselect "b.jai") (jai-ts-mode-index-view))
+      (should (equal (gethash "f" (jai-ts-mode-index-visible))
+                     (let ((jai-ts-mode-index-typing nil))
+                       (gethash "f" (jai-ts-mode-index-visible))))))))
+
 (ert-deftest jai-ts-mode-cache-relative-sdk ()
   (jai-ts-mode-test-project
       '(("app.jai" . "#load \"sub/b.jai\"; #import \"Lib\";")

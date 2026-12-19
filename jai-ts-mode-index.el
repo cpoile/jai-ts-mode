@@ -178,6 +178,8 @@ Use an absolute local path for custom build layouts."
                              (treesit-node-text type t))))))
 
 (defvar jai-ts-mode-index--line nil)
+(defvar jai-ts-mode-index--summary nil
+  "Summary text for the current source line during an ordered scan.")
 
 (defun jai-ts-mode-index--line-number ()
   "Count newlines incrementally during a source-order scan."
@@ -223,7 +225,12 @@ VALUE is the matching initializer, or :unknown outside a source scan."
            (result (and proc (treesit-node-child-by-field-name proc "result")))
            (bol (line-beginning-position))
            (eol (line-end-position))
-           (summary (buffer-substring-no-properties bol eol)))
+           (summary (if (not jai-ts-mode-index--line)
+                        (buffer-substring-no-properties bol eol)
+                      (when (or (not jai-ts-mode-index--summary)
+                                (/= bol (car jai-ts-mode-index--line)))
+                        (setq jai-ts-mode-index--summary (buffer-substring-no-properties bol eol)))
+                      jai-ts-mode-index--summary)))
       (jai-ts-mode-entry-create
        :name (and id (treesit-node-text id t))
        :kind (if spec "import" kind)
@@ -259,7 +266,7 @@ VALUE is the matching initializer, or :unknown outside a source scan."
   "Collect declarations in source order, retaining no parser nodes."
   (save-restriction
     (widen)
-    (let ((jai-ts-mode-index--line (cons (point-min) 1)) entries)
+    (let ((jai-ts-mode-index--line (cons (point-min) 1)) jai-ts-mode-index--summary entries)
       (cl-labels
           ((walk (nodes scope using)
              (dolist (node nodes)
@@ -285,10 +292,15 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                  ((or "variable_declaration" "const_declaration")
                   ;; Pair fields once, even for a long multi-name declaration.
                   (let (names values)
-                    (dolist (child (treesit-node-children node t))
-                      (pcase (treesit-node-field-name child)
-                        ("name" (push child names))
-                        ("value" (push child values))))
+                    ;; Asking each node for its field walks earlier siblings.
+                    ;; Look up fields by index instead.  Commas in a repeated
+                    ;; value field are anonymous children of that field too.
+                    (dotimes (i (treesit-node-child-count node))
+                      (pcase (treesit-node-field-name-for-child node i)
+                        ("name" (push (treesit-node-child node i) names))
+                        ("value"
+                         (let ((child (treesit-node-child node i)))
+                           (when (treesit-node-check child 'named) (push child values))))))
                     (setq values (nreverse values))
                     (dolist (id (nreverse names))
                       (let* ((v (pop values))
@@ -630,7 +642,8 @@ resolution context.  Ordinary private declarations stay in the overlay."
               (when (and spec (not (eq (car spec) 'load))) (setq isolated t))
               (push (jai-ts-mode-entry-name e) private)))
            ((eq (car spec) 'using) (push (cadr spec) using))))))
-    (list (sort (mapcar #'car graph) #'string<)
+    ;; Traversal order determines the order of overloads from other files.
+    (list (mapcar #'car graph)
           (when (or isolated (seq-intersection private using #'equal)) buffer-file-name)
           (if jai-ts-mode-jai-directory (expand-file-name jai-ts-mode-jai-directory)
             (jai-ts-mode-index--detect-directory))
@@ -663,9 +676,7 @@ resolution context.  Ordinary private declarations stay in the overlay."
                   (jai-ts-mode-index--closure nil nil entries)))
          (key (and buffer-file-name (jai-ts-mode-index--application-key graph)))
          (old (and key (gethash key jai-ts-mode-index--applications))))
-    (if (and old (jai-ts-mode-index--fresh-p old)
-             (or jai-ts-mode-index-typing
-                 (equal (mapcar #'car graph) (mapcar #'car (jai-ts-mode-index--base-sources old)))))
+    (if (and old (jai-ts-mode-index--fresh-p old))
         (progn (cl-incf jai-ts-mode-index--application-hits) old)
       (cl-incf jai-ts-mode-index--application-misses)
       (let* ((jai-ts-mode-index--graph graph)

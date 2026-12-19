@@ -34,6 +34,16 @@
       (should (equal '("A" "B" "Color") (mapcar #'jai-ts-mode-entry-name entries)))
       (should (equal '("First" "Second" "u8") (mapcar #'jai-ts-mode-entry-type entries))))))
 
+(ert-deftest jai-ts-mode-index-wide-fields ()
+  (with-temp-buffer
+    (insert "a,b,c,d,e,f,g,h,i,j,k,l,m :: A,B,C,D,E,F,G,H,I,J,K,L,M;")
+    (treesit-parser-create 'jai)
+    (let ((entries (jai-ts-mode-index--scan nil)))
+      (should (= 13 (length entries)))
+      (dolist (e entries)
+        (should (eq (jai-ts-mode-entry-summary e) (jai-ts-mode-entry-summary (car entries))))
+        (should (equal (upcase (jai-ts-mode-entry-name e)) (jai-ts-mode-entry-type e)))))))
+
 (ert-deftest jai-ts-mode-index-multiple-imports ()
   (with-temp-buffer
     (insert "A, B :: #import \"First\", #import \"Second\"; C, D :: A, #import \"Third\";")
