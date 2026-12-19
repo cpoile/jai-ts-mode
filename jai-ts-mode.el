@@ -378,7 +378,8 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
   "Return (KIND PATH) for a literal source import or load at NODE.
 KIND is one of module, dir, file or load.  Ignore string imports,
 library directives and arguments passed to parameterized modules."
-  (when-let* ((import (treesit-parent-until node (rx bos "import" eos) t))
+  (when-let* (((not (treesit-node-check node 'extra)))
+              (import (treesit-parent-until node (rx bos "import" eos) t))
               (children (seq-remove (lambda (child) (treesit-node-check child 'extra))
                                     (treesit-node-children import t)))
               (directive (treesit-node-text (pop children) t)))
@@ -436,8 +437,20 @@ and IMPORTS pairs an optional namespace with a source directive."
                        '("procedure_declaration" "procedure_literal"))
          owner)))
 
-(defun jai-ts-mode--local-range (node proc)
-  "Return the scope of binding NODE in PROC as a half-open range."
+(defun jai-ts-mode--binding-procedure (node)
+  "Return the procedure whose bindings can resolve NODE.
+A nested procedure's own name belongs to the surrounding block.  Include
+recursive uses of that name, but keep other nested bindings isolated."
+  (when-let* ((proc (jai-ts-mode--enclosing-procedure node)))
+    (if (and (equal (treesit-node-type proc) "procedure_declaration")
+             (equal (treesit-node-type (treesit-node-parent proc)) "block")
+             (equal (treesit-node-text node t)
+                    (treesit-node-text (treesit-node-child-by-field-name proc "name") t)))
+        (jai-ts-mode--enclosing-procedure proc)
+      proc)))
+
+(defun jai-ts-mode--local-range (node)
+  "Return the scope of binding NODE as a half-open range."
   (let* ((decl (treesit-node-parent node))
          (owner (treesit-node-parent decl)))
     (pcase (treesit-node-type decl)
@@ -445,12 +458,16 @@ and IMPORTS pairs an optional namespace with a source directive."
        ;; An initializer can still refer to the outer binding.
        (when (equal (treesit-node-type owner) "block")
          (cons (treesit-node-end decl) (treesit-node-end owner))))
+      ("procedure_declaration"
+       (when (equal (treesit-node-type owner) "block")
+         (cons (treesit-node-end node) (treesit-node-end owner))))
       ("iterator_binding"
        (when-let* ((body (treesit-node-child-by-field-name owner "body")))
          (cons (treesit-node-start body) (treesit-node-end body))))
       ((or "parameter" "named_return" "polymorphic_type")
        (when-let* ((signature (treesit-parent-until decl (rx bos "procedure" eos)))
-                   ((treesit-node-eq (treesit-node-parent signature) proc)))
+                   (proc (treesit-node-parent signature))
+                   ((member (treesit-node-type proc) '("procedure_declaration" "procedure_literal"))))
          (cons (treesit-node-end decl) (treesit-node-end proc)))))))
 
 (defun jai-ts-mode-local-occurrences (node)
@@ -458,7 +475,7 @@ and IMPORTS pairs an optional namespace with a source directive."
 Resolve only plain identifiers in the same procedure.  Leave members,
 argument labels, globals and unresolved names to other backends."
   (when-let* (((equal (treesit-node-type node) "identifier"))
-              (proc (jai-ts-mode--enclosing-procedure node))
+              (proc (jai-ts-mode--binding-procedure node))
               (name (treesit-node-text node t))
               (matches (treesit-query-capture
                         proc `(((identifier) @id (:equal @id ,name))) nil nil t)))
@@ -466,12 +483,12 @@ argument labels, globals and unresolved names to other backends."
       ;; Walk matches in source order.  An inner binding wins only while
       ;; inside its range, including for single-statement loop bodies.
       (dolist (id matches)
-        (when (treesit-node-eq (jai-ts-mode--enclosing-procedure id) proc)
+        (when (treesit-node-eq (jai-ts-mode--binding-procedure id) proc)
           (let ((pos (treesit-node-start id))
                 (parent (treesit-node-parent id)))
             (cond
              ((jai-ts-mode-declaration-name-p id)
-              (when-let* ((range (jai-ts-mode--local-range id proc)))
+              (when-let* ((range (jai-ts-mode--local-range id)))
                 (push (list range id) bindings)
                 (when (treesit-node-eq id node) (setq target (cdar bindings)))))
              ((not (or (equal (treesit-node-field-name id) "member")

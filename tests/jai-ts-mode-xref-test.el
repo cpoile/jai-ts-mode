@@ -29,6 +29,7 @@ main :: () {
     F.work(); D.work(); helper(); tool(); base();
     window: sdl.Window;
     sdl.poll_event();
+    { sdl := get_object(); sdl.poll_event(); }
 }")
                   ("modules/SDL3/module.jai" . "#load \"events.jai\";\n#load \"video.jai\";")
                   ("modules/SDL3/events.jai" . "// event API\n poll_event :: () {}")
@@ -78,6 +79,21 @@ main :: () {
                   (should (= (current-column) (or column 0)))))))
           (with-current-buffer (car buffers)
             (should (equal '(1 2) (mapcar #'xref-location-line (jai-ts-mode-test--lookup "base")))))
+          (with-current-buffer (car buffers)
+            (goto-char (point-min))
+            (search-forward "sdl.poll_event")
+            (search-backward "poll_event")
+            (save-restriction
+              (narrow-to-region (point) (line-end-position))
+              (should (equal (jai-ts-mode-test--lookup "poll_event")
+                             (list (xref-make-file-location
+                                    (expand-file-name "modules/SDL3/events.jai" root) 2 1)))))
+            (goto-char (point-max))
+            (search-backward "poll_event")
+            (should-not (xref-backend-definitions (xref-find-backend) "poll_event"))
+            (save-restriction
+              (narrow-to-region (point) (line-end-position))
+              (should-not (xref-backend-definitions (xref-find-backend) "poll_event"))))
           (with-current-buffer (cadr buffers)
             (should (equal (jai-ts-mode-test--lookup "other")
                            (list (xref-make-file-location
@@ -167,6 +183,106 @@ main :: () {
                                         (expand-file-name "bin/jai-linux")))))
             (should (file-equal-p root (jai-ts-mode-xref--detect-directory)))))
       (delete-directory root t))))
+
+(defun jai-ts-mode-test--binding-groups (source word groups)
+  "Check every occurrence of WORD against the expected binding GROUPS.
+Each group lists the occurrence numbers of one declaration and its uses.
+Occurrences omitted from all groups must not resolve to a local."
+  (with-temp-buffer
+    (insert source)
+    (delay-mode-hooks (jai-ts-mode))
+    (should-not (treesit-node-check (treesit-buffer-root-node) 'has-error))
+    (let ((case-fold-search nil) positions)
+      (goto-char (point-min))
+      (while (re-search-forward (concat "\\_<" (regexp-quote word) "\\_>") nil t)
+        (push (match-beginning 0) positions))
+      (setq positions (nreverse positions))
+      (dolist (group groups)
+        (let ((expected (mapcar (lambda (n) (or (nth (1- n) positions)
+                                                (ert-fail (list "Missing occurrence" n))))
+                                group)))
+          (dolist (pos expected)
+            ;; Check the start, last character and position just after the name.
+            (dolist (offset (list 0 (1- (length word)) (length word)))
+              (goto-char (+ pos offset))
+              (ert-info ((format "%s, position %s, group %s" source (point) group))
+                (let ((backend (xref-find-backend)))
+                  (should (eq backend 'jai-ts-mode))
+                  (should (equal word (xref-backend-identifier-at-point backend)))
+                  (should (equal (mapcar #'xref-item-location
+                                         (xref-backend-definitions backend word))
+                                 (list (xref-make-buffer-location (current-buffer) (car expected)))))
+                  (should (equal (mapcar #'xref-item-location
+                                         (xref-backend-references backend word))
+                                 (mapcar (lambda (p) (xref-make-buffer-location (current-buffer) p))
+                                         (cdr expected))))))))))
+      (cl-loop for pos in positions for n from 1
+               unless (seq-some (lambda (group) (memq n group)) groups)
+               do (goto-char pos)
+               (should-not (jai-ts-mode-xref-local-p word))))))
+
+(ert-deftest jai-ts-mode-xref-shadowed-initializers-and-loop-bodies ()
+  (jai-ts-mode-test--binding-groups
+   "f :: (val: int) { { val := val; log(val); } for val: val log(val); log(val); }"
+   "val" '((1 3 6 8) (2 4) (5 7))))
+
+(ert-deftest jai-ts-mode-xref-excludes-labels-members-and-text ()
+  (jai-ts-mode-test--binding-groups
+   "f :: (arg: int) { call(arg = arg); p.arg = arg; log(.arg, \"arg\"); /* arg */ }"
+   "arg" '((1 3 5))))
+
+(ert-deftest jai-ts-mode-xref-nested-signatures ()
+  (jai-ts-mode-test--binding-groups
+   "f :: (num: int, cb: (num: int) -> int) { g := (num: int) -> int { return num; }; cb(num); }"
+   "num" '((1 5) (3 4))))
+
+(ert-deftest jai-ts-mode-xref-nested-procedures ()
+  (jai-ts-mode-test--binding-groups
+   "f :: () { helper :: (n: int) { if n > 0 helper(n-1); } helper(2); }"
+   "helper" '((1 2 3))))
+
+(ert-deftest jai-ts-mode-xref-nested-procedure-parameter-shadow ()
+  (jai-ts-mode-test--binding-groups
+   "f :: () { helper :: (helper: int) { use(helper); } helper(2); }"
+   "helper" '((1 4) (2 3))))
+
+(ert-deftest jai-ts-mode-xref-utf8-and-case ()
+  (jai-ts-mode-test--binding-groups
+   "f :: (π_value: int, π_Value: int) { log(\"😀\", π_Value, π_value); }"
+   "π_value" '((1 2))))
+
+(ert-deftest jai-ts-mode-xref-comment-within-import ()
+  (with-temp-buffer
+    (insert "#import /* example */ \"Basic\";")
+    (delay-mode-hooks (jai-ts-mode))
+    (goto-char (point-min))
+    (search-forward "exam")
+    (should-not (jai-ts-mode-xref-backend))
+    (search-forward "Bas")
+    (should (equal (xref-backend-identifier-at-point (xref-find-backend)) "Basic"))))
+
+(ert-deftest jai-ts-mode-xref-narrowed-scope ()
+  "A visible use can have a declaration and other uses outside the restriction."
+  (with-temp-buffer
+    (insert "f :: (total: int) {\n    use(total);\n    use(total);\n}\n")
+    (delay-mode-hooks (jai-ts-mode))
+    (goto-char 1)
+    (search-forward "total")
+    (let* ((decl (match-beginning 0))
+           (uses (cl-loop while (search-forward "total" nil t) collect (match-beginning 0))))
+      (goto-char (car uses))
+      (narrow-to-region (line-beginning-position) (line-end-position))
+      (let ((bounds (cons (point-min) (point-max))))
+        (dotimes (_ 2)
+          (should (equal (mapcar #'xref-item-location
+                                 (xref-backend-definitions (xref-find-backend) "total"))
+                         (list (xref-make-buffer-location (current-buffer) decl))))
+          (should (equal (mapcar #'xref-item-location
+                                 (xref-backend-references (xref-find-backend) "total"))
+                         (mapcar (lambda (pos) (xref-make-buffer-location (current-buffer) pos))
+                                 uses)))
+          (should (= (point) (car uses)))
+          (should (equal bounds (cons (point-min) (point-max)))))))))
 
 (provide 'jai-ts-mode-xref-test)
 ;;; jai-ts-mode-xref-test.el ends here

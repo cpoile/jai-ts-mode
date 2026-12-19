@@ -53,13 +53,18 @@ When nil, use xref's default project search for non-local references.")
 (defvar-local jai-ts-mode-xref--cache nil)
 
 (defun jai-ts-mode-xref--local ()
-  "Find the local binding and its uses once per lookup position and edit."
-  (let ((key (list (buffer-chars-modified-tick) (point) (point-min) (point-max))))
-    (unless (equal key (car jai-ts-mode-xref--cache))
-      (setq jai-ts-mode-xref--cache
-            (cons key (when-let* ((node (jai-ts-mode-xref--node)))
-                        (jai-ts-mode-local-occurrences node)))))
-    (cdr jai-ts-mode-xref--cache)))
+  "Return positions of the local declaration and its uses.
+Cache positions because restoring a restriction can invalidate syntax nodes."
+  ;; Resolve against the entire procedure even in a narrowed buffer.
+  (save-restriction
+    (widen)
+    (let ((key (cons (buffer-chars-modified-tick) (point))))
+      (unless (equal key (car jai-ts-mode-xref--cache))
+        (setq jai-ts-mode-xref--cache
+              (cons key (when-let* ((node (jai-ts-mode-xref--node)))
+                          (mapcar #'treesit-node-start
+                                  (jai-ts-mode-local-occurrences node))))))
+      (cdr jai-ts-mode-xref--cache))))
 
 (defun jai-ts-mode-xref-backend ()
   "Offer standard xref navigation for Jai identifiers and source directives."
@@ -69,17 +74,19 @@ When nil, use xref's default project search for non-local references.")
                           (jai-ts-mode-source-directive node)))
         'jai-ts-mode))))
 
-(defun jai-ts-mode-xref--item (node &optional file)
-  "Make a match for NODE, using FILE for an unvisited source file."
+(defun jai-ts-mode-xref--item (pos &optional file)
+  "Make a match for the identifier at POS, using FILE for an unvisited file."
   (save-excursion
-    (goto-char (treesit-node-start node))
-    (xref-make-match (buffer-substring-no-properties (line-beginning-position)
-                                                     (line-end-position))
-                     (if (or file buffer-file-name)
-                         (xref-make-file-location (or file buffer-file-name) (line-number-at-pos nil t)
-                                                  (- (point) (line-beginning-position)))
-                       (xref-make-buffer-location (current-buffer) (point)))
-                     (- (treesit-node-end node) (point)))))
+    (save-restriction
+      (widen)
+      (goto-char pos)
+      (xref-make-match
+       (buffer-substring-no-properties (line-beginning-position) (line-end-position))
+       (if (or file buffer-file-name)
+           (xref-make-file-location (or file buffer-file-name) (line-number-at-pos)
+                                    (- (point) (line-beginning-position)))
+         (xref-make-buffer-location (current-buffer) (point)))
+       (- (treesit-node-end (treesit-node-at pos 'jai)) pos)))))
 
 (defun jai-ts-mode-xref--module-dirs (dir)
   "Search project modules before the installed Jai distribution."
@@ -124,11 +131,8 @@ When nil, use xref's default project search for non-local references.")
     (widen)
     (let* ((index (jai-ts-mode-source-index))
            (names (make-hash-table :test #'equal)))
-      (save-excursion
-        (pcase-dolist (`(,name . ,pos) (car index))
-          (goto-char pos)
-          (push (jai-ts-mode-xref--item (treesit-node-at pos 'jai) file)
-                (gethash name names))))
+      (pcase-dolist (`(,name . ,pos) (car index))
+        (push (jai-ts-mode-xref--item pos file) (gethash name names)))
       (cons names (cdr index)))))
 
 (defun jai-ts-mode-xref--file-index (file)
@@ -202,7 +206,9 @@ With MEMBER-FILE, return nil unless the closure includes that file."
              (imports (cdr scope)))
         (cond
          (member
-          (when-let* ((file (and alias (cdr (assoc alias imports)))))
+          (when-let* ((file (and alias (cdr (assoc alias imports))))
+                      ;; A local of the same name hides the imported namespace.
+                      ((not (jai-ts-mode-local-occurrences object))))
             (car (jai-ts-mode-xref--module file name))))
          ((assoc name imports)
           (list (jai-ts-mode-xref--entry (cdr (assoc name imports)))))
@@ -225,8 +231,10 @@ With MEMBER-FILE, return nil unless the closure includes that file."
   (let ((at-point (equal identifier (xref-backend-identifier-at-point 'jai-ts-mode))))
     (or (when-let* ((decl (and at-point (car (jai-ts-mode-xref--local)))))
           (list (jai-ts-mode-xref--item decl)))
-        (jai-ts-mode-xref--source-definitions
-         (and at-point (jai-ts-mode-xref--node)) identifier)
+        (save-restriction
+          (widen)
+          (jai-ts-mode-xref--source-definitions
+           (and at-point (jai-ts-mode-xref--node)) identifier))
         (when jai-ts-mode-xref-fallback-backend
           (xref-backend-definitions jai-ts-mode-xref-fallback-backend identifier)))))
 
