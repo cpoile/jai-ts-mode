@@ -155,6 +155,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
               (widen)
               (let* ((node (jai-ts-mode-xref--node))
                      (root (and node (jai-ts-mode-targets-label-p node)
+                                (equal identifier (treesit-node-text node t))
                                 (jai-ts-mode--binding-root node)))
                      (entries (and root (jai-ts-mode-targets identifier node))))
                 (if (and entries

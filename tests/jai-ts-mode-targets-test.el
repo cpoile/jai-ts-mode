@@ -102,5 +102,15 @@
       (cl-letf (((symbol-function 'project-current) (lambda (&rest _) (ert-fail "Escaped local scope"))))
         (should (equal '(("main.jai" 3 21) ("main.jai" 4 3)) (jai-ts-mode-test-targets "x" t)))))))
 
+(cl-defmethod xref-backend-references ((_backend (eql jai-test-label-fallback)) name)
+  (list name))
+
+(ert-deftest jai-ts-mode-targets-different-explicit-identifier ()
+  (jai-ts-mode-test-project
+      '(("main.jai" . "main :: () { f :: (x: int, y: int) {} f(x = 1, y = 2); }"))
+    (goto-char 1) (search-forward "f(x")
+    (let ((jai-ts-mode-xref-fallback-backend 'jai-test-label-fallback))
+      (should (equal '("y") (xref-backend-references 'jai-ts-mode "y"))))))
+
 (provide 'jai-ts-mode-targets-test)
 ;;; jai-ts-mode-targets-test.el ends here
