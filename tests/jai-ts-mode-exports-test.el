@@ -39,5 +39,26 @@
         (should-not (gethash "hidden" (jai-ts-mode-index-visible)))
         (should (= reads (* depth 2)))))))
 
+(ert-deftest jai-ts-mode-index-cyclic-import-filters ()
+  (dolist (source '("#import \"B\"; using,only(y) A :: #import \"A\";"
+                    "using,only(y) A :: #import \"A\"; #import \"B\";"))
+    (jai-ts-mode-test-project
+        `(("app.jai" . ,source)
+          ("modules/A.jai" . "x :: 1; y :: 2; #import \"B\";")
+          ("modules/B.jai" . "#import \"A\";"))
+      (let ((table (jai-ts-mode-index-visible)))
+        (should (length= (gethash "x" table) 1))
+        (should (length= (gethash "y" table) 1))))))
+
+(ert-deftest jai-ts-mode-index-sibling-public-using ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"sibling.jai\";")
+        ("sibling.jai" . "#scope_file Lib :: #import \"Lib\"; #scope_export using,only(x) Lib;")
+        ("modules/Lib.jai" . "x :: 1; y :: 2;"))
+    (let ((table (jai-ts-mode-index-visible)))
+      (should (gethash "x" table))
+      (should-not (gethash "y" table))
+      (should-not (gethash "Lib" table)))))
+
 (provide 'jai-ts-mode-exports-test)
 ;;; jai-ts-mode-exports-test.el ends here

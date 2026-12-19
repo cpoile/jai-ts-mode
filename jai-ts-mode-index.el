@@ -1085,10 +1085,20 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
          (cached (gethash key jai-ts-mode-index--memo :absent)))
     ;; Nil is a valid result.  Rewalking diamonds of empty modules can
     ;; otherwise take exponential time.
-    (prog1 (cond ((not (eq :absent cached)) cached)
-                 ((not (member key visited))
-                  (puthash key (jai-ts-mode-index--read-exports file key visited)
-                           jai-ts-mode-index--memo)))
+    (prog1
+        (cond
+         ((member key visited)
+          ;; The branch ending at this back edge has seen only part of
+          ;; its ancestors' exports.  Never publish those partial answers.
+          (cl-loop for ancestor in visited until (equal ancestor key)
+                   do (puthash ancestor :partial jai-ts-mode-index--memo))
+          nil)
+         ((not (eq cached :absent)) cached)
+         (t (let ((result (jai-ts-mode-index--read-exports file key visited)))
+              (if (eq :partial (gethash key jai-ts-mode-index--memo))
+                  (remhash key jai-ts-mode-index--memo)
+                (puthash key result jai-ts-mode-index--memo))
+              result)))
       (jai-ts-mode-index--observe-alias file))))
 
 (defun jai-ts-mode-index--read-exports (file key &optional visited)
@@ -1227,7 +1237,7 @@ With INCLUDE-CURRENT keep the whole graph in source order for shared use."
           (jai-ts-mode-index--module-dirs-cache (or jai-ts-mode-index--module-dirs-cache
                                                     (make-hash-table :test #'equal)))
           (inside (eq (car-safe namespace) 'inside))
-          private shared imported preload others)
+          private hidden shared imported preload others)
       ;; Inside a declaration, resolve private types in its own file.  A nil
       ;; module root means a sibling in the current application's load graph.
       (pcase-dolist (`(,file . ,entries)
@@ -1240,13 +1250,16 @@ With INCLUDE-CURRENT keep the whole graph in source order for shared use."
         (dolist (e entries)
           (unless (eq (car (jai-ts-mode-entry-spec e)) 'load)
             (if (eq (jai-ts-mode-entry-scope e) 'file)
-                (when (equal file (if inside (nth 2 namespace) buffer-file-name)) (push e private))
+                (if (equal file (if inside (nth 2 namespace) buffer-file-name))
+                    (push e private)
+                  ;; A sibling may open its private alias with a public using.
+                  (when (jai-ts-mode-entry-spec e) (push e hidden)))
               (when (or include-current (not (equal file buffer-file-name))) (push e others))
               (push e shared)))))
       (let ((aliases (append private shared)))
         (cond
          ((or inside (null namespace))
-          (setq imported (jai-ts-mode-index--imports aliases aliases nil))
+          (setq imported (jai-ts-mode-index--imports aliases (nconc hidden aliases) nil))
           (when-let* ((sdk (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))
                       (file (expand-file-name "modules/Preload.jai" sdk))
                       ((not (file-remote-p file))))
