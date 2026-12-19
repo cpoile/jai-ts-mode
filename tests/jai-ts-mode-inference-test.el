@@ -30,4 +30,44 @@ main :: (s: S) { copy := s; copy.inner.| }")
       (should (length= items 1))
       (should (= 2 (xref-file-location-line (xref-item-location (car items))))))))
 
+(ert-deftest jai-ts-mode-inference-multiple ()
+  (dolist (result '("V, W" "(a: V, b: W)"))
+    (dolist (name '("a" "b"))
+      (should (equal (jai-ts-mode-inference-test
+                      (concat "V :: struct { x: int; } W :: struct { y: int; }
+pair :: () -> " result " {} main :: () { a,b := pair(); " name ".| }"))
+                     (if (equal name "a") '("x") '("y")))))))
+
+(ert-deftest jai-ts-mode-inference-loops ()
+  (dolist (expr '("for values { it.| }" "for v: values { v.| }"
+                  "for *v, index: values { v.| }" "for values { for other: values { it.| } }"))
+    (should (equal '("x") (jai-ts-mode-inference-test
+                           (concat "V :: struct { x: int; } main :: (values: []V) { " expr " }")))))
+  (should-not (jai-ts-mode-inference-test
+               "V :: struct { x: int; } main :: (values: []V) { for v,i: values { i.| } }")))
+
+(ert-deftest jai-ts-mode-inference-alias-context ()
+  (dolist (expr '("a." "ptr[0]."))
+    (should (equal '("x") (jai-ts-mode-inference-test
+                           (concat "V :: struct { x: int; } A :: V; P :: *V;
+main :: (a: A, ptr: P) { V :: struct { wrong: int; } " expr "| }")))))
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"Lib\"; main :: (s: M.S) { s.inner.| }")
+        ("modules/Lib.jai" . "N :: #import \"Other\"; S :: struct { using v: V; }
+V :: struct { using t: N.T; } I :: struct { wrong: int; }")
+        ("modules/Other.jai" . "T :: struct { inner: I; } I :: struct { right: int; }"))
+    (should (equal '("right") (jai-ts-mode-test-candidates)))))
+
+(ert-deftest jai-ts-mode-inference-repeated-promotions ()
+  (let ((source "T0 :: struct { x,y: int; }\n") (count 0)
+        (expand (symbol-function 'jai-ts-mode-types--expand)))
+    (dotimes (i 16)
+      (setq source (concat source (format "T%d :: struct { using,only(x) a: T%d; using,only(y) b: T%d; }\n"
+                                          (1+ i) i i))))
+    (cl-letf (((symbol-function 'jai-ts-mode-types--expand)
+               (lambda (&rest args) (cl-incf count) (apply expand args))))
+      (should (equal '("a" "b" "x" "y") (jai-ts-mode-inference-test
+                                         (concat source "main :: (t: T16) { t.| }"))))
+      (should (<= count 17)))))
+
 (provide 'jai-ts-mode-inference-test)
