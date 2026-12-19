@@ -171,11 +171,11 @@ Use an absolute local path for custom build layouts."
   (when-let* ((params (jai-ts-mode-index-child proc "named_parameters")))
     (cl-loop for param in (treesit-node-children params t)
              when (equal (treesit-node-type param) "parameter")
-             collect (list (treesit-node-text (treesit-node-child-by-field-name param "name") t)
-                           (treesit-node-text param t)
-                           (and (jai-ts-mode-index-child
-                                 (treesit-node-child-by-field-name param "type") "varargs_type") t)
-                           (treesit-node-text (treesit-node-child-by-field-name param "type") t)))))
+             collect (let ((type (treesit-node-child-by-field-name param "type")))
+                       (list (treesit-node-text (treesit-node-child-by-field-name param "name") t)
+                             (treesit-node-text param t)
+                             (and (jai-ts-mode-index-child type "varargs_type") t)
+                             (treesit-node-text type t))))))
 
 (defvar jai-ts-mode-index--line nil)
 
@@ -199,42 +199,50 @@ Use an absolute local path for custom build layouts."
                (values (seq-filter (lambda (n) (equal (treesit-node-field-name n) "value")) children)))
           (nth (or (seq-position names id #'treesit-node-eq) 0) values))))))
 
+(defun jai-ts-mode-index--entry-type (node id kind)
+  "Return the declared or inferred type of ID in NODE of KIND."
+  (let ((value (jai-ts-mode-index--initializer node id)))
+    (or (when (equal kind "const_declaration")
+          (pcase (treesit-node-type value)
+            ((or "identifier" "member_expression" "unary_expression")
+             (treesit-node-text value t))
+            ("directive_type" (treesit-node-text (jai-ts-mode-index-child value "types") t))))
+        (treesit-node-text (treesit-node-child-by-field-name node "type") t)
+        (when (member (treesit-node-type value) '("struct_literal" "cast_expression"))
+          (treesit-node-text (treesit-node-child-by-field-name value "type") t)))))
+
 (defun jai-ts-mode-index--entry (node id file scope &optional spec using)
   (save-excursion
     (goto-char (treesit-node-start (or id node)))
-    (let ((proc (jai-ts-mode-index-child node "procedure")))
+    (let* ((kind (treesit-node-type node))
+           (proc (and (equal kind "procedure_declaration")
+                      (jai-ts-mode-index-child node "procedure")))
+           (result (and proc (treesit-node-child-by-field-name proc "result")))
+           (bol (line-beginning-position))
+           (eol (line-end-position))
+           (summary (buffer-substring-no-properties bol eol)))
       (jai-ts-mode-entry-create
        :name (and id (treesit-node-text id t))
-       :kind (if spec "import" (treesit-node-type node))
+       :kind (if spec "import" kind)
        :file file :pos (point) :line (jai-ts-mode-index--line-number)
-       :column (- (point) (line-beginning-position))
-       :summary (buffer-substring-no-properties (line-beginning-position) (line-end-position))
+       :column (- (point) bol) :summary summary
        :scope scope :spec spec :using using
        :display (when (and id (not proc))
-                  (string-trim
-                   (buffer-substring-no-properties
-                    (treesit-node-start node)
-                    (min (treesit-node-end node) (line-end-position)
-                         (+ 240 (treesit-node-start node))))))
+                  (let* ((start (treesit-node-start node))
+                         (end (min (treesit-node-end node) eol (+ 240 start))))
+                    (string-trim (if (and (= bol start) (= end eol)) summary
+                                   (buffer-substring-no-properties start end)))))
 
-       :type (or (when (equal (treesit-node-type node) "const_declaration")
-                   (let ((v (treesit-node-child-by-field-name node "value")))
-                     (pcase (treesit-node-type v)
-                       ((or "identifier" "member_expression" "unary_expression")
-                        (treesit-node-text v t))
-                       ("directive_type" (treesit-node-text (jai-ts-mode-index-child v "types") t)))))
-                 (treesit-node-text (treesit-node-child-by-field-name node "type") t)
-                 (when-let* ((value (jai-ts-mode-index--initializer node id))
-                             ((member (treesit-node-type value) '("struct_literal" "cast_expression"))))
-                   (treesit-node-text (treesit-node-child-by-field-name value "type") t)))
+       :type (unless (or proc (equal kind "struct_declaration"))
+               (jai-ts-mode-index--entry-type node id kind))
        :parameters (and proc (jai-ts-mode-index--parameters proc))
-       :returns (when-let* ((result (and proc (treesit-node-child-by-field-name proc "result"))))
+       :returns (when result
                   (cl-loop for part in (treesit-node-children result t)
                            for type = (pcase (treesit-node-type part)
                                         ("types" part)
                                         ("named_return" (treesit-node-child-by-field-name part "type")))
                            when type collect (treesit-node-text type t)))
-       :result (and proc (treesit-node-text (treesit-node-child-by-field-name proc "result") t))
+       :result (and result (treesit-node-text result t))
        :doc (jai-ts-mode-index--doc node)))))
 
 (defun jai-ts-mode-index-using (node)
@@ -273,11 +281,19 @@ Use an absolute local path for custom build layouts."
                     (push (jai-ts-mode-index--entry node nil file scope spec using) entries)))
                  ((or "procedure_declaration" "variable_declaration" "const_declaration"
                       "enum_declaration" "struct_declaration")
-                  (let* ((value (treesit-node-child-by-field-name node "value"))
+                  (let* ((kind (treesit-node-type node))
+                         (multiple (member kind '("const_declaration" "variable_declaration")))
+                         (value (and multiple
+                                     (treesit-node-child-by-field-name node "value")))
                          (spec (and value (equal (treesit-node-type value) "import")
                                     (jai-ts-mode-source-directive value))))
-                    (dolist (id (treesit-node-children node t))
-                      (when (jai-ts-mode-declaration-name-p id)
+                    (if multiple
+                        (dolist (id (treesit-node-children node t))
+                          (when (and (equal (treesit-node-type id) "identifier")
+                                     (equal (treesit-node-field-name id) "name"))
+                            (push (jai-ts-mode-index--entry node id file scope spec using) entries)))
+                      (when-let* ((id (treesit-node-child-by-field-name node "name"))
+                                  ((equal (treesit-node-type id) "identifier")))
                         (push (jai-ts-mode-index--entry node id file scope spec using) entries)))))))))
         (walk (treesit-node-children (treesit-buffer-root-node 'jai) t) 'export nil))
       (nreverse entries))))

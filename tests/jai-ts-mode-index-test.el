@@ -26,6 +26,14 @@
            (kill-buffer buf)))
        (delete-directory root t))))
 
+(ert-deftest jai-ts-mode-index-multiple-constants-and-enum-type ()
+  (with-temp-buffer
+    (insert "A, B :: First, Second; Color :: enum u8 { RED; }")
+    (treesit-parser-create 'jai)
+    (let ((entries (jai-ts-mode-index--scan nil)))
+      (should (equal '("A" "B" "Color") (mapcar #'jai-ts-mode-entry-name entries)))
+      (should (equal '("First" "Second" "u8") (mapcar #'jai-ts-mode-entry-type entries))))))
+
 (ert-deftest jai-ts-mode-index-visibility-and-reverse-loads ()
   (jai-ts-mode-test-project
       '(("sub/child.jai" . "#scope_file; a :: 2;")
