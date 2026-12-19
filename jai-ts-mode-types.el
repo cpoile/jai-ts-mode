@@ -11,6 +11,8 @@
     (let* ((id (treesit-node-at (jai-ts-mode-index-position entry) 'jai))
            (decl (treesit-node-parent id))
            (block (jai-ts-mode-index-child decl "block"))
+           (scope (if (equal (treesit-node-type decl) "enum_declaration")
+                      'enum-member 'member))
            fields)
       (when (and block (= (treesit-node-start id) (jai-ts-mode-index-position entry))
                  (equal (treesit-node-text id t) (jai-ts-mode-entry-name entry))
@@ -22,7 +24,7 @@
             (dolist (name (treesit-node-children field t))
               (when (jai-ts-mode-declaration-name-p name)
                 (push (jai-ts-mode-index--entry field name (jai-ts-mode-entry-file entry)
-                                                'member nil filter)
+                                                scope nil filter)
                       fields)))))
         (setf (jai-ts-mode-entry-members entry) (nreverse fields))))))
 

@@ -65,5 +65,13 @@
     (search-forward "pick")
     (should (equal '(("main.jai" 1 0) ("main.jai" 2 0)) (jai-ts-mode-test-targets "pick")))))
 
+(ert-deftest jai-ts-mode-targets-inferred-initializer ()
+  (jai-ts-mode-test-project
+      '(("main.jai" . "V :: struct { x: int; }\nmain :: (x: int) { y: V = .{x = x}; }"))
+    (goto-char 1) (search-forward ".{x")
+    (should (equal '(("main.jai" 1 14)) (jai-ts-mode-test-targets "x")))
+    (search-forward "x")
+    (should (equal '(("main.jai" 2 9)) (jai-ts-mode-test-targets "x")))))
+
 (provide 'jai-ts-mode-targets-test)
 ;;; jai-ts-mode-targets-test.el ends here

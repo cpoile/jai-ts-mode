@@ -1,7 +1,7 @@
 ;;; jai-ts-mode-targets.el --- Resolve Jai call and initializer targets -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: MIT
 ;;; Code:
-(require 'jai-ts-mode-types)
+(require 'jai-ts-mode-context)
 
 (defun jai-ts-mode-targets-label-p (node)
   "Whether NODE names a field or parameter, independently of lexical scope."
@@ -28,7 +28,9 @@
     (pcase (treesit-node-type owner)
       ("struct_literal"
        (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e)))
-                   (car (jai-ts-mode-types--expression owner locals 0 0))))
+                   (car (if (treesit-node-child-by-field-name owner "type")
+                            (jai-ts-mode-types--expression owner locals 0 0)
+                          (jai-ts-mode-context-expected owner locals)))))
       ("assignment_parameters"
        (let* ((call (treesit-node-parent owner))
               (fn (treesit-node-child-by-field-name call "function"))
@@ -46,8 +48,10 @@
 (defun jai-ts-mode-targets (name node &optional shared)
   "Return source declarations of NAME at NODE for jumps and references.
 SHARED is a common table for unqualified names in a reference search."
-  (if (and node (jai-ts-mode-targets-label-p node))
-      (jai-ts-mode-targets--label name node)
+  (cond
+   ((and node (jai-ts-mode-targets-label-p node)) (jai-ts-mode-targets--label name node))
+   ((and node (jai-ts-mode-context-literal-p node)) (jai-ts-mode-context-targets name node))
+   (t
     (let* ((member (and node (equal (treesit-node-field-name node) "member")))
            (fn (if member (treesit-node-parent node) node))
            (entries (if (and shared (not member)) (gethash name shared)
@@ -55,7 +59,7 @@ SHARED is a common table for unqualified names in a reference search."
       (if (and (cdr entries) fn (equal (treesit-node-field-name fn) "function"))
           (jai-ts-mode-call-filter entries (treesit-node-parent fn)
                                    (jai-ts-mode-visible-locals node (treesit-node-start node)))
-        entries))))
+        entries)))))
 
 (provide 'jai-ts-mode-targets)
 ;;; jai-ts-mode-targets.el ends here

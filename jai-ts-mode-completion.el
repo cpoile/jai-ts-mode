@@ -3,6 +3,7 @@
 ;;; Code:
 
 (require 'jai-ts-mode-doc)
+(require 'jai-ts-mode-context)
 
 (defun jai-ts-mode-completion--module-names (dir)
   "Find single-file and directory-style modules in DIR."
@@ -74,7 +75,7 @@
   (let* ((node (treesit-node-at (max (point-min) (1- end)) 'jai))
          (locals (jai-ts-mode-visible-locals node start))
          (member (eq (char-before start) ?.))
-         (table (if member (jai-ts-mode-types-at-dot (1- start) locals)
+         (table (if member (jai-ts-mode-context-at-dot (1- start) locals)
                   (jai-ts-mode-index-view)))
          (candidates (when table
                        (jai-ts-mode-index-completion-table table (unless member locals)))))
