@@ -138,8 +138,12 @@ Use an absolute local path for custom build layouts."
   :type '(choice (const :tag "Discover automatically" nil) file)
   :group 'jai-ts)
 
+(defvar jai-ts-mode-index--source-version nil
+  "Version shared by all declarations and fields from a single source scan.")
+
 (cl-defstruct (jai-ts-mode-entry (:constructor jai-ts-mode-entry-create))
-  name kind file pos line column summary scope spec using parameters result returns doc type module display (members :unknown))
+  name kind file pos line column summary scope spec using parameters result returns doc type module display
+  (members :unknown) (version jai-ts-mode-index--source-version))
 
 (defvar jai-ts-mode-index--files (make-hash-table :test #'equal))
 (defvar jai-ts-mode-index--edges (make-hash-table :test #'equal))
@@ -306,7 +310,7 @@ VALUE is the matching initializer, or :unknown outside a source scan."
     (if light entry
       (jai-ts-mode-index--populate-entry entry node id value))))
 
-(defun jai-ts-mode-index--fill-entry (entry &optional parser)
+(defun jai-ts-mode-index--fill-entry (entry)
   "Hydrate ENTRY from the current buffer, verifying its node still matches."
   (save-restriction
     (widen)
@@ -315,8 +319,7 @@ VALUE is the matching initializer, or :unknown outside a source scan."
           (kind (jai-ts-mode-entry-kind entry))
           (spec (jai-ts-mode-entry-spec entry)))
       (when (and pos (<= (point-min) pos) (< pos (point-max)))
-        (let* ((root (if parser (treesit-parser-root-node parser)
-                       (treesit-buffer-root-node 'jai)))
+        (let* ((root (treesit-buffer-root-node 'jai))
                (at (treesit-node-descendant-for-range root pos pos)))
           (cond
            (name
@@ -343,70 +346,82 @@ VALUE is the matching initializer, or :unknown outside a source scan."
               (when (and decl (equal (treesit-node-type decl) kind))
                 (jai-ts-mode-index--populate-entry entry decl nil :unknown))))))))))
 
-(defun jai-ts-mode-index--hydrate-group (file entries)
-  "Hydrate unhydrated ENTRIES belonging to FILE in a single buffer read."
+(defun jai-ts-mode-index--in-buffer (buffer function)
+  "Call FUNCTION on BUFFER's full text with a Jai parser.
+For other modes, parse a temporary copy without changing BUFFER."
+  (with-current-buffer buffer
+    (save-restriction
+      (widen)
+      (if (treesit-parser-list nil 'jai)
+          (funcall function)
+        (with-temp-buffer
+          (insert-buffer-substring-no-properties buffer)
+          (treesit-parser-create 'jai)
+          (funcall function))))))
+
+(defun jai-ts-mode-index--read-source (entry function)
+  "Call FUNCTION with a parser for ENTRY's indexed source, if still current."
   (save-match-data
-    (let ((jai-ts-mode-index--line nil)
-          (jai-ts-mode-index--summary nil)
-          (buf (and file (or (get-file-buffer file)
-                             (and (not (file-remote-p file))
-                                  (let ((file-name-handler-alist nil))
-                                    (and (file-symlink-p file)
-                                         (find-buffer-visiting (file-truename file)))))))))
+    (let* ((file (jai-ts-mode-entry-file entry))
+           (jai-ts-mode-index--source-version (jai-ts-mode-entry-version entry))
+           (source (car jai-ts-mode-index--source-version)))
       (condition-case nil
-          (cond
-           ((and buf (car (treesit-parser-list buf 'jai)))
-            (with-current-buffer buf
-              (dolist (e entries) (jai-ts-mode-index--fill-entry e))))
-           (buf
-            (let ((text (with-current-buffer buf
-                          (save-restriction
-                            (widen)
-                            (buffer-substring-no-properties (point-min) (point-max))))))
-              (with-temp-buffer
-                (insert text)
-                (let ((parser (treesit-parser-create 'jai)))
-                  (dolist (e entries) (jai-ts-mode-index--fill-entry e parser))))))
-           ((and file (not (file-remote-p file))
-                 (let ((file-name-handler-alist nil)) (jai-ts-mode-index--readable-p file)))
-            (let ((file-name-handler-alist nil))
+          (when (jai-ts-mode-index--entry-current-p entry)
+            (cond
+             ((not source) (funcall function)) ; Local or anonymous declaration.
+             ((bufferp source) (jai-ts-mode-index--in-buffer source function))
+             ((jai-ts-mode-index--readable-p file)
               (with-temp-buffer
                 (insert-file-contents file)
-                (let ((parser (treesit-parser-create 'jai)))
-                  (dolist (e entries) (jai-ts-mode-index--fill-entry e parser))))))
-           ((and file (jai-ts-mode-index--readable-p file))
-            (with-temp-buffer
-              (insert-file-contents file)
-              (let ((parser (treesit-parser-create 'jai)))
-                (dolist (e entries) (jai-ts-mode-index--fill-entry e parser))))))
-        (file-error nil))
-      (dolist (e entries)
-        (when (eq :unknown (jai-ts-mode-entry-line e))
-          (let ((inhibit-quit t))
-            (setf (jai-ts-mode-entry-column e) 0
-                  (jai-ts-mode-entry-summary e) (or (jai-ts-mode-entry-name e) "")
-                  (jai-ts-mode-entry-line e) 1)))))))
+                ;; The file may have changed during the read.
+                (when (jai-ts-mode-index--entry-current-p entry)
+                  (treesit-parser-create 'jai)
+                  (funcall function))))))
+        (file-error nil)))))
+
+(defun jai-ts-mode-index--hydrate-group (entries)
+  "Read details for ENTRIES from the same file and version, once."
+  (let ((jai-ts-mode-index--line nil)
+        (jai-ts-mode-index--summary nil))
+    (jai-ts-mode-index--read-source
+     (car entries)
+     (lambda ()
+       (dolist (entry entries) (jai-ts-mode-index--fill-entry entry))))))
 
 (defun jai-ts-mode-index-hydrate (entry)
-  "Ensure ENTRY's detail fields are populated, reading its file if needed."
+  "Return ENTRY with details, or nil if they could not be verified."
   (when (and entry (eq :unknown (jai-ts-mode-entry-line entry)))
-    (jai-ts-mode-index--hydrate-group (jai-ts-mode-entry-file entry) (list entry)))
-  entry)
+    (jai-ts-mode-index--hydrate-group (list entry)))
+  (and entry (numberp (jai-ts-mode-entry-line entry)) entry))
 
-(defun jai-ts-mode-index-hydrate-entries (entries)
-  "Ensure detail fields are populated for all ENTRIES, reading each file once."
+(defun jai-ts-mode-index-hydrate-entries (entries &optional verify)
+  "Return hydrated ENTRIES, omitting unavailable details.
+With VERIFY, also validate previously hydrated entries for deferred hints."
   (let (pending)
     (dolist (e entries)
       (when (and e (eq :unknown (jai-ts-mode-entry-line e)))
         (push e pending)))
     (when pending
       (if (null (cdr pending))
-          (jai-ts-mode-index--hydrate-group (jai-ts-mode-entry-file (car pending)) pending)
-        (let ((groups (make-hash-table :test #'equal)))
+          (jai-ts-mode-index--hydrate-group pending)
+        ;; A scan shares one version object across its entries, including
+        ;; export copies.  Never mix entries from different scans of a file.
+        (let ((groups (make-hash-table :test #'eq)))
           (dolist (e pending)
-            (push e (gethash (jai-ts-mode-entry-file e) groups)))
-          (maphash #'jai-ts-mode-index--hydrate-group groups)))))
-  entries)
+            (push e (gethash (jai-ts-mode-entry-version e) groups)))
+          (maphash (lambda (_ group) (jai-ts-mode-index--hydrate-group group)) groups))))
+    (if (or pending verify)
+        ;; Consecutive overloads commonly share one source.
+        (let (checked (current t))
+          (seq-filter
+           (lambda (e)
+             (when (and e (numberp (jai-ts-mode-entry-line e)))
+               (when (and verify (not (eq checked (jai-ts-mode-entry-version e))))
+                 (setq checked (jai-ts-mode-entry-version e)
+                       current (jai-ts-mode-index--entry-current-p e)))
+               current))
+           entries))
+      entries)))
 
 (defun jai-ts-mode-index-using (node)
   "Return the only/except filter on a using statement or t for all names."
@@ -1109,10 +1124,11 @@ requires full Tree-sitter parsing."
           (progn (cl-incf jai-ts-mode-index--file-hits) (cdr old))
         (cl-incf jai-ts-mode-index--file-misses)
         (jai-ts-mode-index-with-gc
-         (let ((entries
-                (if (bufferp (car key))
-                    (with-current-buffer (car key) (jai-ts-mode-index--scan file))
-                  (jai-ts-mode-index--scan-disk file))))
+         (let* ((jai-ts-mode-index--source-version key)
+                (entries
+                 (if (bufferp (car key))
+                     (jai-ts-mode-index--in-buffer (car key) (lambda () (jai-ts-mode-index--scan file)))
+                   (jai-ts-mode-index--scan-disk file))))
            (puthash file (cons key entries) jai-ts-mode-index--files)
            entries))))))
 
@@ -1327,6 +1343,22 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
 (defvar-local jai-ts-mode-index--tick nil)
 (defvar-local jai-ts-mode-index--fingerprint nil)
 (defvar-local jai-ts-mode-index--locations nil)
+
+(defun jai-ts-mode-index--entry-current-p (entry)
+  "Check ENTRY against its original scan, even after file cache eviction."
+  (let ((version (jai-ts-mode-entry-version entry)))
+    (cond
+     ((not version) (numberp (jai-ts-mode-entry-line entry))) ; Local or anonymous.
+     ((eq (car version) (current-buffer))
+      (or (= (cdr version) (buffer-chars-modified-tick))
+          ;; The typing overlay tracks edits within a procedure body.
+          (and jai-ts-mode-index--body
+               (equal jai-ts-mode-index--tick (buffer-chars-modified-tick))
+               jai-ts-mode-index--current
+               (eq version (jai-ts-mode-entry-version (car jai-ts-mode-index--current))))))
+     (t (condition-case nil
+            (jai-ts-mode-index--unchanged-p (jai-ts-mode-entry-file entry) version)
+          (file-error nil))))))
 
 (defun jai-ts-mode-index--changed (beg end old)
   (when jai-ts-mode-index--body

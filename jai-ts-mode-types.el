@@ -12,7 +12,8 @@
            (decl (treesit-node-parent id))
            (block (jai-ts-mode-index-child decl "block"))
            fields)
-      (when (and block (equal (treesit-node-text id t) (jai-ts-mode-entry-name entry))
+      (when (and block (= (treesit-node-start id) (jai-ts-mode-index-position entry))
+                 (equal (treesit-node-text id t) (jai-ts-mode-entry-name entry))
                  (equal (treesit-node-type decl) (jai-ts-mode-entry-kind entry)))
         (dolist (field (treesit-node-children block t))
           (let ((filter (and (equal (treesit-node-type field) "using_statement")
@@ -22,23 +23,16 @@
               (when (jai-ts-mode-declaration-name-p name)
                 (push (jai-ts-mode-index--entry field name (jai-ts-mode-entry-file entry)
                                                 'member nil filter)
-                      fields))))))
-      (nreverse fields))))
+                      fields)))))
+        (setf (jai-ts-mode-entry-members entry) (nreverse fields))))))
 
 (defun jai-ts-mode-types--members (entry)
   "Lazily materialize fields only for the requested aggregate."
   (when (member (jai-ts-mode-entry-kind entry) '("struct_declaration" "enum_declaration"))
-    (when (eq :unknown (jai-ts-mode-entry-members entry))
-      (let* ((file (jai-ts-mode-entry-file entry))
-             (buf (if file (get-file-buffer file) (current-buffer))))
-        (setf (jai-ts-mode-entry-members entry)
-              (cond (buf (with-current-buffer buf (jai-ts-mode-types--read-members entry)))
-                    ((file-readable-p file)
-                     (with-temp-buffer
-                       (insert-file-contents file)
-                       (treesit-parser-create 'jai)
-                       (jai-ts-mode-types--read-members entry)))))))
-    (jai-ts-mode-entry-members entry)))
+    (if (eq :unknown (jai-ts-mode-entry-members entry))
+        (jai-ts-mode-index--read-source
+         entry (lambda () (jai-ts-mode-types--read-members entry)))
+      (jai-ts-mode-entry-members entry))))
 
 (defun jai-ts-mode-local-overloads (scope name)
   "Collect direct declarations of NAME in SCOPE, including overloads."
