@@ -47,6 +47,30 @@ main :: () { "))
     (dolist (expr '("Outer.field" "Loop.Inner"))
       (should-not (jai-ts-mode-inference-test (concat source "New(" expr ").| }"))))))
 
+(ert-deftest jai-ts-mode-aggregate-enclosing-types ()
+  (let ((source "Inner :: struct { global: int; }
+Outer :: struct {
+    Inner :: struct { nested: int; }
+    InnerAlias :: Inner;
+    Child :: struct { sibling: Inner; alias: InnerAlias; }
+    direct: Inner;
+}
+main :: (o: Outer, n: Outer.Child, a: Outer.InnerAlias) { "))
+    (dolist (expr '("n.sibling" "n.alias" "a" "o.direct" "Outer.InnerAlias"))
+      (ert-info (expr)
+        (should (equal '("nested") (jai-ts-mode-inference-test (concat source expr ".| }"))))))
+    ;; Explicit qualification cannot fall through to a sibling of Child.
+    (should-not (jai-ts-mode-inference-test (concat source "x: Outer.Child.Inner; x.| }")))))
+
+(ert-deftest jai-ts-mode-aggregate-qualified-parameter ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"Lib\"; V :: struct { Inner :: struct { good: int; } }
+main :: (a: M.Box(V), missing: M.Box(Unknown)) { a.field.|good; missing.field.| }")
+        ("modules/Lib.jai" . "T :: struct { Inner :: struct { wrong: int; } }
+Box :: struct (T: Type) { field: T.Inner; }"))
+    (should (equal '("good") (jai-ts-mode-test-candidates)))
+    (should-not (jai-ts-mode-test-candidates))))
+
 (ert-deftest jai-ts-mode-aggregate-stale-intermediate-type ()
   (dolist (expr '("alias" "variable"))
     (jai-ts-mode-test-project

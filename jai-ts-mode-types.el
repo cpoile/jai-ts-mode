@@ -50,7 +50,7 @@
 (cl-defstruct jai-ts-mode-types--instance
   "One parameterized struct lookup.  Fields stay in their declaring module.
 Arguments are interpreted in the caller's scope, including outer bindings."
-  origin bindings caller locals call)
+  origin bindings caller locals call nested)
 
 (defun jai-ts-mode-types--origin (entry namespace)
   "Resolve type names relative to their declaring module."
@@ -133,23 +133,38 @@ Arguments are interpreted in the caller's scope, including outer bindings."
                              (push copy promoted)))))))
                  (cons (append direct (delete-dups (nreverse promoted))) origin))))))))
 
-(defun jai-ts-mode-types--qualified (names namespace locals)
-  "Look up NAMES through imports or nested type declarations."
-  (let ((entries (jai-ts-mode-types--lookup (pop names) namespace locals)))
-    (while (and names (length= entries 1))
+(defun jai-ts-mode-types--nested-scope (base)
+  "Retain enclosing type declarations when selecting a member of BASE."
+  (let* ((origin (cdr base))
+         (nested (unless (eq (car-safe origin) 'module)
+                   (seq-filter (lambda (entry)
+                                 (member (jai-ts-mode-entry-kind entry)
+                                         '("struct_declaration" "enum_declaration" "const_declaration")))
+                               (car base)))))
+    (when nested (make-jai-ts-mode-types--instance :origin origin :nested nested))))
+
+(defun jai-ts-mode-types--nested (name scope)
+  (when (jai-ts-mode-types--instance-p scope)
+    (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e)))
+                (jai-ts-mode-types--instance-nested scope))))
+
+(defun jai-ts-mode-types--qualified (names namespace locals &optional base)
+  "Look up NAMES through imports or nested types, starting at BASE if given."
+  (let ((entries (unless base
+                   (let ((head (pop names)))
+                     (if (jai-ts-mode-types--instance-p namespace)
+                         (jai-ts-mode-types--nested head namespace)
+                       (jai-ts-mode-types--lookup head namespace locals))))))
+    (while (and names (or base (length= entries 1)))
       (let ((entry (car entries)) (name (pop names)))
-        (if-let* ((file (and (jai-ts-mode-index--entry-current-p entry)
+        (if-let* ((file (and entry (jai-ts-mode-index--entry-current-p entry)
                              (jai-ts-mode-index-target entry))))
             (setq namespace (cons 'module file)
                   entries (jai-ts-mode-types--lookup name namespace locals))
-          (let ((base (jai-ts-mode-types--aggregate entry namespace 0)))
-            (setq namespace (cdr base)
-                  entries (seq-filter
-                           (lambda (e)
-                             (and (equal name (jai-ts-mode-entry-name e))
-                                  (member (jai-ts-mode-entry-kind e)
-                                          '("struct_declaration" "enum_declaration" "const_declaration"))))
-                           (car base)))))))
+          (setq namespace (jai-ts-mode-types--nested-scope
+                           (or base (jai-ts-mode-types--aggregate entry namespace 0)))
+                entries (jai-ts-mode-types--nested name namespace)
+                base nil))))
     (when (and (null names) (length= entries 1))
       (cons (car entries) namespace))))
 
@@ -201,16 +216,20 @@ Arguments are interpreted in the caller's scope, including outer bindings."
       (when (string-match (rx bos (* "*") (group (+ (any alnum "_"))
                                                  (* "." (+ (any alnum "_"))))
                               (? "(" (group (+ (any alnum "_.*[](),"))) ")") eos) type)
-        (let* ((name (match-string 1 type))
-               (args (match-string 2 type))
-               (instance (and (jai-ts-mode-types--instance-p namespace) namespace))
-               (actual (and instance (assoc name (jai-ts-mode-types--instance-bindings instance)))))
-          (if actual
-              (unless args (jai-ts-mode-types--actual instance (cdr actual) indices))
-            (when-let* ((target (jai-ts-mode-types--qualified
-                                 (split-string name "\\.")
-                                 (if instance (jai-ts-mode-types--instance-origin instance) namespace)
-                                 locals)))
+        (let* ((args (match-string 2 type))
+               (names (split-string (match-string 1 type) "\\."))
+               (scope namespace) actual)
+          (while (and (jai-ts-mode-types--instance-p scope)
+                      (not (setq actual (assoc (car names) (jai-ts-mode-types--instance-bindings scope))))
+                      (not (jai-ts-mode-types--nested (car names) scope)))
+            (setq scope (jai-ts-mode-types--instance-origin scope)))
+          (if (and actual (null (cdr names)))
+              (unless args (jai-ts-mode-types--actual scope (cdr actual) indices))
+            (when-let* ((target
+                         (if actual
+                             (when-let* ((base (jai-ts-mode-types--actual scope (cdr actual) 0)))
+                               (jai-ts-mode-types--qualified (cdr names) nil locals base))
+                           (jai-ts-mode-types--qualified names scope locals))))
               (if args
                   (when (zerop indices)
                     (jai-ts-mode-types--instantiate (car target) (cdr target)
@@ -259,7 +278,9 @@ Bound the number of distinct branches even if every overload differs."
 (defun jai-ts-mode-types--expression (node locals indices depth &optional slot)
   "Return (MEMBERS . NAMESPACE) for NODE, bounding initializer recursion."
   (when (and node (< depth 24))
-    (let ((jai-ts-mode-types--views (or jai-ts-mode-types--views
+    (let ((jai-ts-mode-types--memo (or jai-ts-mode-types--memo
+                                       (make-hash-table :test #'equal)))
+          (jai-ts-mode-types--views (or jai-ts-mode-types--views
                                         (make-hash-table :test #'equal))))
       (cl-labels
         ((recur (expr &optional subscripts)
@@ -272,7 +293,7 @@ Bound the number of distinct branches even if every overload differs."
                (let* ((obj (recur (field expr "object") 0))
                       (name (treesit-node-text (field expr "member") t)))
                  (cons (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) (car obj))
-                       (cdr obj)))))))
+                       (or (jai-ts-mode-types--nested-scope obj) (cdr obj))))))))
       (pcase (treesit-node-type node)
         ("parenthesized_expression"
          (jai-ts-mode-types--expression (treesit-node-child node 0 t) locals indices (1+ depth) slot))
