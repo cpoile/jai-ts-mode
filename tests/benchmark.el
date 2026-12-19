@@ -30,7 +30,8 @@
       (goto-char (point-min))
       (let ((case-fold-search nil)) (search-forward prefix))
       (when (eq kind 'completion) (backward-char))
-      (let ((fn (if (eq kind 'eldoc)
+      (let ((last (char-before)) (full (point))
+            (fn (if (eq kind 'eldoc)
                     (lambda () (jai-ts-mode-eldoc #'ignore))
                   #'jai-ts-mode-completion-at-point)))
         (jai-ts-mode-bench--measure (format "%s cold" kind) 1 fn)
@@ -38,6 +39,10 @@
         (jai-ts-mode-bench--measure
          (format "%s edited" kind) 10
          (lambda ()
-           (save-excursion (if (eq kind 'completion) (forward-char)) (insert " "))
+           (cond ((eq kind 'eldoc) (insert " "))
+                 ((< (point) full) (insert last))
+                 ((memq (char-syntax (or (char-before (1- (point))) 32)) '(?w ?_))
+                  (delete-char -1))
+                 (t (save-excursion (forward-char) (insert " "))))
            (funcall fn)))
         (princ (format "%d source files indexed\n" (hash-table-count jai-ts-mode-index--files)))))))

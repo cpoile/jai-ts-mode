@@ -51,7 +51,8 @@
                   (pcase (car-safe namespace)
                     ('module (cdr namespace))
                     ('inside (nth 1 namespace))))))
-    (when root (list 'inside root (jai-ts-mode-entry-file entry)))))
+    (when (or root (not (equal buffer-file-name (jai-ts-mode-entry-file entry))))
+      (list 'inside root (jai-ts-mode-entry-file entry)))))
 
 (defun jai-ts-mode-types--lookup (name namespace locals)
   "Resolve NAME without falling through a shadowing lexical binding."
@@ -106,14 +107,17 @@
          (jai-ts-mode-types--resolve (treesit-node-text (field node "type") t) nil locals indices))
         ("call_expression"
          (let* ((selected (select (field node "function")))
+                ;; Compare resolved declarations, since two files can use
+                ;; the same spelling for different private return types.
                 (types (delete-dups
-                        (mapcar (lambda (e) (cons (jai-ts-mode-entry-result e)
-                                                  (jai-ts-mode-types--origin e (cdr selected))))
+                        (mapcar (lambda (e)
+                                  (jai-ts-mode-types--resolve
+                                   (jai-ts-mode-entry-result e)
+                                   (jai-ts-mode-types--origin e (cdr selected))
+                                   (and (eq (jai-ts-mode-entry-scope e) 'local) locals)
+                                   indices))
                                 (car selected)))))
-           (when (length= types 1)
-             (jai-ts-mode-types--resolve (caar types) (cdar types)
-                                         (and (eq (jai-ts-mode-entry-scope (caar selected)) 'local)
-                                              locals) indices))))
+           (when (length= types 1) (car types))))
         ((or "identifier" "member_expression")
          (pcase-let* ((`(,entries . ,ns) (select node))
                       (entry (and (length= entries 1) (car entries))))

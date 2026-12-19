@@ -451,27 +451,23 @@ Use an absolute local path for custom build layouts."
 (defun jai-ts-mode-index--dependencies (namespace)
   "Return the imported table and shared declarations from other source files."
   (let ((jai-ts-mode-index--memo (make-hash-table :test #'equal))
+        (inside (eq (car-safe namespace) 'inside))
         private shared imported preload others)
-    (pcase-dolist (`(,file . ,entries) (unless (consp namespace) (jai-ts-mode-index--application)))
+    ;; Inside a declaration, resolve private types in its own file.  A nil
+    ;; module root means a sibling in the current application's load graph.
+    (pcase-dolist (`(,file . ,entries)
+                   (cond ((and inside (nth 1 namespace))
+                          (jai-ts-mode-index--closure (nth 1 namespace)))
+                         ((or inside (not (consp namespace))) (jai-ts-mode-index--application))))
       (dolist (e entries)
         (unless (eq (car (jai-ts-mode-entry-spec e)) 'load)
           (if (eq (jai-ts-mode-entry-scope e) 'file)
-              (when (equal file buffer-file-name) (push e private))
+              (when (equal file (if inside (nth 2 namespace) buffer-file-name)) (push e private))
             (unless (equal file buffer-file-name) (push e others))
             (push e shared)))))
     (let ((aliases (append private shared)))
       (cond
-       ((eq (car-safe namespace) 'inside)
-        ;; The signature may mention an unexported helper type.  Keep this
-        ;; internal lookup separate from externally visible namespace names.
-        (pcase-dolist (`(,file . ,entries) (jai-ts-mode-index--closure (nth 1 namespace)))
-          (dolist (e entries)
-            (unless (eq (car (jai-ts-mode-entry-spec e)) 'load)
-              (if (eq (jai-ts-mode-entry-scope e) 'file)
-                  (when (equal file (nth 2 namespace)) (push e private))
-                (push e shared)))))
-        (let ((all (append private shared)))
-          (setq imported (jai-ts-mode-index--imports all all nil))))
+       (inside (setq imported (jai-ts-mode-index--imports aliases aliases nil)))
        ((consp namespace) (setq imported (jai-ts-mode-index--exports (cdr namespace))))
        (namespace
         (when-let* ((entry (seq-find (lambda (e) (equal namespace (jai-ts-mode-entry-name e)))
@@ -487,7 +483,7 @@ Use an absolute local path for custom build layouts."
     (let ((table (jai-ts-mode-index--table preload)))
       (maphash (lambda (name values) (puthash name values table))
                (jai-ts-mode-index--table imported))
-      (when (eq (car-safe namespace) 'inside)
+      (when inside
         (dolist (tier (list shared private))
           (maphash (lambda (name values) (puthash name values table))
                    (jai-ts-mode-index--table tier))))
@@ -520,6 +516,8 @@ Use an absolute local path for custom build layouts."
            (key (and jai-ts-mode-index-typing (jai-ts-mode-index--key)))
            (old (and key (cdr (assoc namespace jai-ts-mode-index--snapshots))))
            (valid (and old (equal key (nth 0 old))
+                       (or (eq entries (nth 3 old))
+                           (not (and (eq (car-safe namespace) 'inside) (null (nth 1 namespace)))))
                        (or (eq entries (nth 3 old))
                            (let ((others (cdr (nth 2 old))))
                              (equal (jai-ts-mode-index--shadowing entries others)

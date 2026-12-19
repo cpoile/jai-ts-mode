@@ -85,4 +85,15 @@ main :: () { foo :: () -> A {} foo :: (x:int) -> B {} foo().| }")
       (should (equal '("first") (jai-ts-mode-test-candidates)))
       (should-not (gethash "T" (jai-ts-mode-index-visible "M"))))))
 
+(ert-deftest jai-ts-mode-types-private-and-overloaded-factories ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"factory.jai\"; #scope_file T :: struct { wrong: int; } main :: () { make().| }")
+        ("factory.jai" . "T :: struct { first: int; } make :: () -> T {}"))
+    (should (equal '("first") (jai-ts-mode-test-candidates))))
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"Lib\"; main :: () { M.make().| }")
+        ("modules/Lib.jai" . "#load \"factory.jai\"; T :: struct { first: int; } make :: () -> T {}")
+        ("modules/factory.jai" . "make :: (x: int) -> T {}"))
+    (should (equal '("first") (jai-ts-mode-test-candidates)))))
+
 (provide 'jai-ts-mode-types-test)
