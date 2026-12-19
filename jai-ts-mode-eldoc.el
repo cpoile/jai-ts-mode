@@ -50,8 +50,9 @@ Use delimiter state even when an unfinished call parses as an ERROR."
                                 (treesit-node-check n 'has-error))
                             (equal (treesit-node-type (treesit-node-parent n))
                                    "call_expression"))) t)))
-    (unless (and (member (treesit-node-type node) '("line_comment" "block_comment" "comment"))
-                 (< pos (treesit-node-end node)))
+    (unless (or (member (treesit-node-type node) '("line_comment" "comment"))
+                (and (equal (treesit-node-type node) "block_comment")
+                     (< pos (treesit-node-end node))))
       (if (or (null args) (treesit-node-check args 'has-error))
           (jai-ts-mode-eldoc--fallback)
         (let* ((fn (treesit-node-child-by-field-name (treesit-node-parent args) "function"))
@@ -102,19 +103,20 @@ Use delimiter state even when an unfinished call parses as an ERROR."
 
 (defun jai-ts-mode-eldoc (callback &rest _ignored)
   "Send the enclosing Jai call's signatures and documentation to CALLBACK."
-  (save-match-data
-    (save-excursion
-      (save-restriction
-        (widen)
-        (when-let* ((call (jai-ts-mode-eldoc--call))
-                    (entries (jai-ts-mode-eldoc--entries (car call))))
-          (let ((doc (and (not (cdr entries)) (jai-ts-mode-entry-doc (car entries)))))
-            (funcall callback
-                     (concat (mapconcat (lambda (entry)
-                                          (apply #'jai-ts-mode-eldoc--render entry (cdr call)))
-                                        entries "\n")
-                             (when doc (concat "\n" doc))))
-            t))))))
+  (let ((jai-ts-mode-index-typing t))
+    (save-match-data
+      (save-excursion
+        (save-restriction
+          (widen)
+          (when-let* ((call (jai-ts-mode-eldoc--call))
+                      (entries (jai-ts-mode-eldoc--entries (car call))))
+            (let ((doc (and (not (cdr entries)) (jai-ts-mode-entry-doc (car entries)))))
+              (funcall callback
+                       (concat (mapconcat (lambda (entry)
+                                            (apply #'jai-ts-mode-eldoc--render entry (cdr call)))
+                                          entries "\n")
+                               (when doc (concat "\n" doc))))
+              t)))))))
 
 (provide 'jai-ts-mode-eldoc)
 ;;; jai-ts-mode-eldoc.el ends here

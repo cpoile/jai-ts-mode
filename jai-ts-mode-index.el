@@ -26,7 +26,7 @@ Relative paths are resolved from the importing file's directory."
            for exe = (executable-find command)
            when exe
            thereis (let ((root (expand-file-name "../" (file-name-directory
-                                                       (file-truename exe)))))
+                                                        (file-truename exe)))))
                      (and (file-directory-p (expand-file-name "modules" root)) root))))
 
 (defun jai-ts-mode-source-directive (node)
@@ -132,8 +132,8 @@ Use an absolute local path for custom build layouts."
                                           (line-beginning-position) (point)))))
         (let ((text (treesit-node-text prev t)))
           (push (string-trim (if (string-prefix-p "/*" text)
-                                (substring text 2 -2)
-                              (string-trim-left text "/+"))) lines))
+                                 (substring text 2 -2)
+                               (string-trim-left text "/+"))) lines))
         (setq node prev))
       (when lines (string-join lines "\n")))))
 
@@ -147,26 +147,38 @@ Use an absolute local path for custom build layouts."
                            (and (jai-ts-mode-index-child
                                  (treesit-node-child-by-field-name param "type") "varargs_type") t)))))
 
+(defvar jai-ts-mode-index--line nil)
+
+(defun jai-ts-mode-index--line-number ()
+  "Count newlines incrementally during a source-order scan."
+  (if (not jai-ts-mode-index--line) (line-number-at-pos)
+    (let ((bol (line-beginning-position)))
+      (when (< bol (car jai-ts-mode-index--line))
+        (setq jai-ts-mode-index--line (cons (point-min) 1)))
+      (cl-incf (cdr jai-ts-mode-index--line) (count-lines (car jai-ts-mode-index--line) bol))
+      (setcar jai-ts-mode-index--line bol)
+      (cdr jai-ts-mode-index--line))))
+
 (defun jai-ts-mode-index--entry (node id file scope &optional spec using)
   (save-excursion
     (goto-char (treesit-node-start (or id node)))
     (let ((proc (jai-ts-mode-index-child node "procedure")))
       (jai-ts-mode-entry-create
-     :name (and id (treesit-node-text id t))
-     :kind (if spec "import" (treesit-node-type node))
-     :file file :pos (point) :line (line-number-at-pos)
-     :column (- (point) (line-beginning-position))
-     :summary (buffer-substring-no-properties (line-beginning-position) (line-end-position))
-     :scope scope :spec spec :using using
-     :parameters (and proc (jai-ts-mode-index--parameters proc))
-     :result (and proc (treesit-node-text (treesit-node-child-by-field-name proc "result") t))
-     :doc (and proc (jai-ts-mode-index--doc node))))))
+       :name (and id (treesit-node-text id t))
+       :kind (if spec "import" (treesit-node-type node))
+       :file file :pos (point) :line (jai-ts-mode-index--line-number)
+       :column (- (point) (line-beginning-position))
+       :summary (buffer-substring-no-properties (line-beginning-position) (line-end-position))
+       :scope scope :spec spec :using using
+       :parameters (and proc (jai-ts-mode-index--parameters proc))
+       :result (and proc (treesit-node-text (treesit-node-child-by-field-name proc "result") t))
+       :doc (and proc (jai-ts-mode-index--doc node))))))
 
 (defun jai-ts-mode-index--scan (file)
   "Collect declarations in source order, retaining no parser nodes."
   (save-restriction
     (widen)
-    (let (entries)
+    (let ((jai-ts-mode-index--line (cons (point-min) 1)) entries)
       (cl-labels
           ((walk (nodes scope using)
              (dolist (node nodes)
@@ -185,13 +197,13 @@ Use an absolute local path for custom build layouts."
                                            children)))
                     (walk children scope
                           (or (and prefix (mapcar (lambda (n) (treesit-node-text n t))
-                                                 (seq-remove (lambda (c) (treesit-node-check c 'extra))
-                                                             (treesit-node-children prefix t))))
+                                                  (seq-remove (lambda (c) (treesit-node-check c 'extra))
+                                                              (treesit-node-children prefix t))))
                               t))))
                  ("identifier"
                   (when (and using (equal (treesit-node-type (treesit-node-parent node)) "using_statement"))
                     (push (jai-ts-mode-index--entry node nil file scope
-                                                   (list 'using (treesit-node-text node t)) using)
+                                                    (list 'using (treesit-node-text node t)) using)
                           entries)))
                  ("import"
                   (when-let* ((spec (jai-ts-mode-source-directive node)))
@@ -207,7 +219,22 @@ Use an absolute local path for custom build layouts."
         (walk (treesit-node-children (treesit-buffer-root-node 'jai) t) 'export nil))
       (nreverse entries))))
 
+(defvar jai-ts-mode-index--access (make-hash-table :test #'equal))
+(defvar jai-ts-mode-index--next-prune 0)
+
 (defun jai-ts-mode-index--version (file)
+  ;; Evict unused files, never an entire active project at a size boundary.
+  (let ((now (float-time)))
+    (puthash file now jai-ts-mode-index--access)
+    (when (and (> (hash-table-count jai-ts-mode-index--access) 512)
+               (> now jai-ts-mode-index--next-prune))
+      (setq jai-ts-mode-index--next-prune (+ now 60))
+      (maphash (lambda (path time)
+                 (when (> (- now time) 300)
+                   (remhash path jai-ts-mode-index--access)
+                   (remhash path jai-ts-mode-index--files)
+                   (remhash path jai-ts-mode-index--edges)))
+               jai-ts-mode-index--access)))
   (if-let* ((buf (get-file-buffer file)))
       (with-current-buffer buf (cons buf (buffer-chars-modified-tick)))
     (when-let* ((attrs (file-attributes file)))
@@ -226,8 +253,6 @@ Use an absolute local path for custom build layouts."
                    (insert-file-contents file)
                    (treesit-parser-create 'jai)
                    (jai-ts-mode-index--scan file)))))
-          (when (> (hash-table-count jai-ts-mode-index--files) 512)
-            (clrhash jai-ts-mode-index--files))
           (puthash file (cons key entries) jai-ts-mode-index--files)
           entries)))))
 
@@ -244,8 +269,6 @@ Use an absolute local path for custom build layouts."
                (cl-loop for e in (jai-ts-mode-index--file file)
                         when (eq (car (jai-ts-mode-entry-spec e)) 'load)
                         collect e))))
-        (when (> (hash-table-count jai-ts-mode-index--edges) 1024)
-          (clrhash jai-ts-mode-index--edges))
         (puthash file (setq old (cons key loads)) jai-ts-mode-index--edges)))
     (delq nil (mapcar #'jai-ts-mode-index-target (cdr old)))))
 
@@ -254,7 +277,7 @@ Use an absolute local path for custom build layouts."
   (let ((dir (file-name-directory file)) parents)
     (dotimes (_ 5)
       (when (and dir (not (member dir (list "/" (expand-file-name "~/")
-                                             (expand-file-name temporary-file-directory)))))
+                                            (expand-file-name temporary-file-directory)))))
         (dolist (candidate (directory-files dir t "\\.jai\\'" t))
           (when (and (not (equal candidate file)) (file-regular-p candidate)
                      (file-readable-p candidate)
@@ -351,33 +374,100 @@ Use an absolute local path for custom build layouts."
              (own (seq-filter #'jai-ts-mode-entry-name entries)))
         (append own (jai-ts-mode-index--imports entries own (cons key visited)))))))
 
-(defun jai-ts-mode-index-visible (&optional namespace)
-  "Return visible names, preferring file scope to module, imports and Preload."
+(defvar jai-ts-mode-index-typing nil
+  "Bind non-nil to reuse dependency snapshots for interactive hints.")
+(defvar-local jai-ts-mode-index--snapshots nil)
+(defvar-local jai-ts-mode-index--timer nil)
+
+(defun jai-ts-mode-index--key (entries)
+  "Track changes to dependency directives and other visiting buffers."
+  (list buffer-file-name default-directory jai-ts-mode-entry-file
+        jai-ts-mode-jai-directory jai-ts-mode-module-path
+        (cl-loop for e in entries when (jai-ts-mode-entry-spec e)
+                 collect (list (jai-ts-mode-entry-name e) (jai-ts-mode-entry-spec e)
+                               (jai-ts-mode-entry-using e) (jai-ts-mode-entry-scope e)))
+        (cl-loop for buf in (buffer-list)
+                 for file = (buffer-file-name buf)
+                 when (and file (not (eq buf (current-buffer))) (string-suffix-p ".jai" file))
+                 collect (cons buf (buffer-chars-modified-tick buf)))))
+
+(defun jai-ts-mode-index--dependencies (namespace)
+  "Return the imported table and shared declarations from other source files."
   (let ((jai-ts-mode-index--memo (make-hash-table :test #'equal))
-        private shared imported preload)
-    (unless (file-remote-p (jai-ts-mode-index-directory))
-      (pcase-dolist (`(,file . ,entries) (jai-ts-mode-index--application))
-        (dolist (e entries)
-          (unless (eq (car (jai-ts-mode-entry-spec e)) 'load)
-            (if (eq (jai-ts-mode-entry-scope e) 'file)
-                (when (equal file buffer-file-name) (push e private))
-              (push e shared)))))
-      (let ((aliases (append private shared)))
-        (if namespace
-            (when-let* ((entry (seq-find (lambda (e) (equal namespace (jai-ts-mode-entry-name e)))
-                                        aliases))
-                        (target (jai-ts-mode-index-target entry)))
-              (setq imported (jai-ts-mode-index--exports target)))
-          (setq imported (jai-ts-mode-index--imports aliases aliases nil))
-          (when-let* ((sdk (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))
-                      (file (expand-file-name "modules/Preload.jai" sdk))
-                      ((file-regular-p file)))
-            (setq preload (jai-ts-mode-index--exports file))))))
-    (let ((table (make-hash-table :test #'equal)))
-      (dolist (tier (if namespace (list imported) (list preload imported (nreverse shared) (nreverse private))))
-        (maphash (lambda (name values) (puthash name values table))
-                 (jai-ts-mode-index--table tier)))
+        private shared imported preload others)
+    (pcase-dolist (`(,file . ,entries) (jai-ts-mode-index--application))
+      (dolist (e entries)
+        (unless (eq (car (jai-ts-mode-entry-spec e)) 'load)
+          (if (eq (jai-ts-mode-entry-scope e) 'file)
+              (when (equal file buffer-file-name) (push e private))
+            (unless (equal file buffer-file-name) (push e others))
+            (push e shared)))))
+    (let ((aliases (append private shared)))
+      (if namespace
+          (when-let* ((entry (seq-find (lambda (e) (equal namespace (jai-ts-mode-entry-name e)))
+                                       aliases))
+                      (target (jai-ts-mode-index-target entry)))
+            (setq imported (jai-ts-mode-index--exports target)))
+        (setq imported (jai-ts-mode-index--imports aliases aliases nil))
+        (when-let* ((sdk (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))
+                    (file (expand-file-name "modules/Preload.jai" sdk))
+                    ((file-regular-p file)))
+          (setq preload (jai-ts-mode-index--exports file)))))
+    (let ((table (jai-ts-mode-index--table preload)))
+      (maphash (lambda (name values) (puthash name values table))
+               (jai-ts-mode-index--table imported))
+      (cons table (nreverse others)))))
+
+(defun jai-ts-mode-index--overlay (deps entries)
+  "Overlay current declarations without traversing dependencies again."
+  (let ((table (copy-hash-table (car deps))) shared private)
+    (dolist (e entries)
+      (if (eq (jai-ts-mode-entry-scope e) 'file) (push e private) (push e shared)))
+    (dolist (tier (list (append (nreverse shared) (cdr deps)) (nreverse private)))
+      (maphash (lambda (name values) (puthash name values table))
+               (jai-ts-mode-index--table tier)))
+    table))
+
+(defun jai-ts-mode-index-visible (&optional namespace)
+  "Return visible names.  Explicit navigation always validates disk state."
+  (if (file-remote-p (jai-ts-mode-index-directory)) (make-hash-table :test #'equal)
+    (let* ((entries (jai-ts-mode-index--file buffer-file-name))
+           (key (and jai-ts-mode-index-typing (jai-ts-mode-index--key entries)))
+           (old (and key (cdr (assoc namespace jai-ts-mode-index--snapshots))))
+           (valid (and old (equal key (nth 0 old)) (< (float-time) (nth 1 old))))
+           (deps (if valid (nth 2 old) (jai-ts-mode-index--dependencies namespace)))
+           (table (cond (namespace (car deps))
+                        ((and valid (eq entries (nth 3 old))) (nth 4 old))
+                        (t (jai-ts-mode-index--overlay deps entries)))))
+      (when key
+        (when (> (length jai-ts-mode-index--snapshots) 12)
+          (setq jai-ts-mode-index--snapshots nil))
+        (setf (alist-get namespace jai-ts-mode-index--snapshots nil nil #'equal)
+              (list key (if valid (nth 1 old) (+ 3 (float-time))) deps entries table)))
       table)))
+
+(defun jai-ts-mode-index--cancel ()
+  (when jai-ts-mode-index--timer
+    (cancel-timer jai-ts-mode-index--timer)
+    (setq jai-ts-mode-index--timer nil)))
+
+(defun jai-ts-mode-index-warm ()
+  "Prime source data once when the selected buffer is idle.
+Pending input interrupts the traversal.  Completed file scans remain cached."
+  (when (and (not noninteractive) buffer-file-name (not (file-remote-p buffer-file-name)))
+    (jai-ts-mode-index--cancel)
+    (add-hook 'kill-buffer-hook #'jai-ts-mode-index--cancel nil t)
+    (add-hook 'change-major-mode-hook #'jai-ts-mode-index--cancel nil t)
+    (setq jai-ts-mode-index--timer
+          (run-with-idle-timer
+           0.5 nil
+           (lambda (buffer)
+             (when (and (buffer-live-p buffer) (eq buffer (window-buffer (selected-window))))
+               (with-current-buffer buffer
+                 (let ((jai-ts-mode-index-typing t))
+                   (while-no-input
+                     (condition-case nil (jai-ts-mode-index-visible) (file-error nil)))))))
+           (current-buffer)))))
 
 (defun jai-ts-mode-index-lookup (name &optional node)
   "Look up NAME at NODE, respecting explicit qualification."

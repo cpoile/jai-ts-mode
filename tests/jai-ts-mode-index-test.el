@@ -72,5 +72,21 @@
       (should (gethash "y" ns))
       (should-not (gethash "unrelated" ns)))))
 
+(ert-deftest jai-ts-mode-index-typing-refresh ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"dep.jai\";") ("dep.jai" . "old :: 1;"))
+    (let ((jai-ts-mode-index-typing t)
+          (dep (find-file-noselect "dep.jai")))
+      (should (gethash "old" (jai-ts-mode-index-visible)))
+      (goto-char (point-max)) (insert " current :: 2;")
+      (cl-letf (((symbol-function 'jai-ts-mode-index--dependencies)
+                 (lambda (&rest _) (error "Unexpected traversal"))))
+        (should (gethash "current" (jai-ts-mode-index-visible))))
+      (with-current-buffer dep (erase-buffer) (insert "new :: 3;"))
+      (should (gethash "new" (jai-ts-mode-index-visible)))
+      (should-not (gethash "old" (jai-ts-mode-index-visible)))
+      (erase-buffer)
+      (should-not (gethash "new" (jai-ts-mode-index-visible))))))
+
 (provide 'jai-ts-mode-index-test)
 ;;; jai-ts-mode-index-test.el ends here

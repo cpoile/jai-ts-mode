@@ -58,6 +58,7 @@
   :type 'boolean
   :group 'jai-ts)
 
+(declare-function jai-ts-mode-index-warm "jai-ts-mode-index" ())
 (defvar jai-ts-mode-enable-completion)
 (declare-function jai-ts-mode-completion-at-point "jai-ts-mode-completion" ())
 (defvar jai-ts-mode-enable-eldoc)
@@ -441,6 +442,8 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
                                       eos)))))))
 
     (treesit-major-mode-setup)
+    (when (or jai-ts-mode-enable-completion jai-ts-mode-enable-eldoc)
+      (jai-ts-mode-index-warm))
     (when jai-ts-mode-enable-completion
       (add-hook 'completion-at-point-functions #'jai-ts-mode-completion-at-point nil t))
     (when jai-ts-mode-enable-eldoc

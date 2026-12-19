@@ -43,7 +43,7 @@
       (should (member want (jai-ts-mode-test-candidates))))))
 
 (ert-deftest jai-ts-mode-completion-excludes-text ()
-  (dolist (s '("// #import \"B|" "/* foo| */" "s :: \"w|\";" "#import,string \"x|"))
+  (dolist (s '("// #import \"B|" "/* foo| */" "foo :: 1; /* fo|" "main :: (cb: (foo: int) -> int) { fo|" "s :: \"w|\";" "#import,string \"x|"))
     (with-temp-buffer
       (insert s)
       (delay-mode-hooks (jai-ts-mode))
