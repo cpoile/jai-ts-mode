@@ -7,8 +7,8 @@
         ("unit.jai" . "shared :: 3; #scope_file local :: 2;")
         ("modules/Lib.jai" . "external :: 4;"))
     (let* ((jai-ts-mode-index-typing t)
-           (unit (find-file-noselect "unit.jai"))
            (first (jai-ts-mode-index-view))
+           (unit (find-file-noselect "unit.jai"))
            (second (with-current-buffer unit (jai-ts-mode-index-view))))
       (should (eq (jai-ts-mode-index--view-base first) (jai-ts-mode-index--view-base second)))
       (should-not (jai-ts-mode-index-get "local" first))
@@ -17,6 +17,9 @@
       (should (jai-ts-mode-index-get "secret" first))
       (should (eq (jai-ts-mode-index-get "external" first)
                   (jai-ts-mode-index-get "external" second)))
+      (with-current-buffer (find-file-noselect "modules/Lib.jai")
+        (goto-char 1) (insert "edited :: 2;"))
+      (should (jai-ts-mode-index-get "edited" (jai-ts-mode-index-view)))
       (with-current-buffer unit (goto-char 1) (insert "new :: 9;"))
       (should (jai-ts-mode-index-get "new" (jai-ts-mode-index-view)))
       (should-not (jai-ts-mode-index-get "new" first)))))
@@ -49,6 +52,15 @@
         (goto-char 1) (delete-char 3) (insert "new") (save-buffer))
       (should-not (gethash "old" (jai-ts-mode-index-visible)))
       (should (gethash "new" (jai-ts-mode-index-visible))))))
+
+(ert-deftest jai-ts-mode-cache-anonymous-loads ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "") ("unit.jai" . "#load \"nested.jai\";") ("nested.jai" . "nested :: 3;"))
+    (with-temp-buffer
+      (insert "#load \"unit.jai\";")
+      (delay-mode-hooks (jai-ts-mode))
+      (dolist (jai-ts-mode-index-typing '(t nil))
+        (should (jai-ts-mode-index-get "nested" (jai-ts-mode-index-view)))))))
 
 (ert-deftest jai-ts-mode-cache-lru ()
   (let ((jai-ts-mode-cache--lru nil) (jai-ts-mode-snapshot-limit 2)

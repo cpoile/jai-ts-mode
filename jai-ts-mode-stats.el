@@ -99,8 +99,9 @@
                     "Declarations           %8.2f MiB\nVisibility tables      %8.2f MiB\n"
                     "Total                  %8.2f MiB\n\n"
                     "Counts are session-wide. Estimates sample %d declaration records\n"
-                    "and count each shared index once. Excludes buffer text, native\n"
-                    "syntax trees, allocator overhead and process memory.\n")
+                    "and count each shared index once. Excludes loader-only records,\n"
+                    "buffer text, native syntax trees, allocator overhead and process\n"
+                    "memory.\n")
             (plist-get s :files) (plist-get s :records) (plist-get s :edges)
             (plist-get s :applications) (plist-get s :buffers)
             (plist-get s :snapshots) jai-ts-mode-snapshot-limit (plist-get s :overrides)

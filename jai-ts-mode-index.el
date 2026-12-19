@@ -300,11 +300,15 @@ Use an absolute local path for custom build layouts."
     (when-let* ((attrs (file-attributes file)))
       (list (file-attribute-modification-time attrs) (file-attribute-size attrs)))))
 
+(defvar jai-ts-mode-index--observed nil
+  "When building an application, record versions of imported files here.")
+
 (defun jai-ts-mode-index--file (file)
   "Prefer unsaved edits to disk.  Index unopened files without visiting them."
   (if (not file) (jai-ts-mode-index-with-gc (jai-ts-mode-index--scan nil))
     (let ((key (jai-ts-mode-index--version file))
           (old (gethash file jai-ts-mode-index--files)))
+      (when jai-ts-mode-index--observed (puthash file key jai-ts-mode-index--observed))
       (if (equal key (car old))
           (progn (cl-incf jai-ts-mode-index--file-hits) (cdr old))
         (cl-incf jai-ts-mode-index--file-misses)
@@ -351,8 +355,9 @@ Use an absolute local path for custom build layouts."
                     (file-name-directory (directory-file-name dir))))))
     parents))
 
-(defun jai-ts-mode-index--closure (file &optional reverse)
-  "Visit #load edges once.  REVERSE includes verified parent source files."
+(defun jai-ts-mode-index--closure (file &optional reverse anonymous-entries)
+  "Visit #load edges once.  REVERSE includes verified parent source files.
+Reuse ANONYMOUS-ENTRIES for a root without a visited file."
   (let ((todo (list file)) (seen (make-hash-table :test #'equal)) result)
     ;; Only climb from the source and its parents.  A shared dependency
     ;; does not make every other application loading it part of ours.
@@ -368,7 +373,8 @@ Use an absolute local path for custom build layouts."
              (key (and path (file-truename path))))
         (unless (gethash key seen)
           (puthash key t seen)
-          (let ((entries (jai-ts-mode-index--file path)))
+          (let ((entries (if (and (not path) anonymous-entries) anonymous-entries
+                           (jai-ts-mode-index--file path))))
             (push (cons path entries) result)
             (dolist (e entries)
               (when (eq (car (jai-ts-mode-entry-spec e)) 'load)
@@ -502,12 +508,12 @@ Use an absolute local path for custom build layouts."
       (add-hook 'after-change-functions #'jai-ts-mode-index--changed nil t))
     jai-ts-mode-index--current))
 
-(defun jai-ts-mode-index--visiting (&optional include-current)
+(defun jai-ts-mode-index--visiting ()
   "Return stable version keys for visiting Jai buffers."
   (sort (cl-loop for buf in (buffer-list)
                  for file = (buffer-file-name buf)
                  when (and file (string-suffix-p ".jai" file)
-                           (or include-current (not (eq buf (current-buffer)))))
+                           (not (eq buf (current-buffer))))
                  collect (list file buf (buffer-chars-modified-tick buf)))
         (lambda (a b) (string< (car a) (car b)))))
 
@@ -570,7 +576,7 @@ Use an absolute local path for custom build layouts."
 ;; A shared application owns imported and module-level declarations.  Never
 ;; mutate its tables when a file has private names or an edited declaration.
 (cl-defstruct (jai-ts-mode-index--base (:constructor jai-ts-mode-index--make-base))
-  imports public sources aliases expires)
+  imports public sources aliases expires versions)
 (cl-defstruct (jai-ts-mode-index--view (:constructor jai-ts-mode-index--make-view))
   base overlay)
 
@@ -579,7 +585,7 @@ Use an absolute local path for custom build layouts."
   "Application indexes retained only while a snapshot uses them.")
 
 (defun jai-ts-mode-index--application-key (graph)
-  "Identify the load graph, module search settings and edited sources.
+  "Identify the load graph and module search settings.
 A private import or a private name masking a using target needs its own
 resolution context.  Ordinary private declarations stay in the overlay."
   (let (private using isolated)
@@ -595,28 +601,45 @@ resolution context.  Ordinary private declarations stay in the overlay."
     (list (sort (mapcar #'car graph) #'string<)
           (when (or isolated (seq-intersection private using #'equal)) buffer-file-name)
           jai-ts-mode-jai-directory jai-ts-mode-module-path
-          (unless jai-ts-mode-jai-directory exec-path)
-          (jai-ts-mode-index--visiting t))))
+          (unless jai-ts-mode-jai-directory exec-path))))
+
+(defun jai-ts-mode-index--fresh-p (base)
+  "Allow a newly visited clean file to reuse its disk declarations in BASE."
+  (and (< (float-time) (jai-ts-mode-index--base-expires base))
+       (cl-loop for file being the hash-keys of (jai-ts-mode-index--base-versions base)
+                using (hash-values previous)
+                for now = (jai-ts-mode-index--version file)
+                always (or (equal previous now)
+                           (and (bufferp (car now)) (not (bufferp (car previous)))
+                                (with-current-buffer (car now)
+                                  (and (not (buffer-modified-p))
+                                       (equal (visited-file-modtime) (car previous)))))))))
 
 (defun jai-ts-mode-index--base-for-buffer (entries)
   "Reuse an application across buffers, never across explicit jumps."
-  (let* ((graph (if buffer-file-name (jai-ts-mode-index--application) (list (cons nil entries))))
+  (let* ((graph (if buffer-file-name (jai-ts-mode-index--application)
+                  (jai-ts-mode-index--closure nil nil entries)))
          (key (and buffer-file-name (jai-ts-mode-index--application-key graph)))
          (old (and key (gethash key jai-ts-mode-index--applications))))
-    (if (and old (< (float-time) (jai-ts-mode-index--base-expires old)))
+    (if (and old (jai-ts-mode-index--fresh-p old))
         (progn (cl-incf jai-ts-mode-index--application-hits) old)
       (cl-incf jai-ts-mode-index--application-misses)
       (let* ((jai-ts-mode-index--graph graph)
+             (jai-ts-mode-index--observed (make-hash-table :test #'equal))
              (deps (jai-ts-mode-index--dependencies nil))
              (public (append (seq-remove (lambda (e) (eq 'file (jai-ts-mode-entry-scope e))) entries)
                              (cdr deps)))
              (base (jai-ts-mode-index--make-base
                     :imports (car deps) :public (jai-ts-mode-index--table public)
-                    :sources graph
+                    :sources graph :versions jai-ts-mode-index--observed
                     :aliases (cl-loop for e in public when (jai-ts-mode-entry-spec e)
                                       collect (jai-ts-mode-entry-name e))
                     :expires (+ 3 (float-time)))))
-        (when key (puthash key base jai-ts-mode-index--applications))
+        (when key
+          (dolist (source graph)
+            (puthash (car source) (car (gethash (car source) jai-ts-mode-index--files))
+                     jai-ts-mode-index--observed))
+          (puthash key base jai-ts-mode-index--applications))
         base))))
 
 (defun jai-ts-mode-index--file-view (base entries)
