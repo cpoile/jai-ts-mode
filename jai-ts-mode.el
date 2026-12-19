@@ -58,6 +58,8 @@
   :type 'boolean
   :group 'jai-ts)
 
+(defvar jai-ts-mode-enable-eldoc)
+(declare-function jai-ts-mode-eldoc "jai-ts-mode-eldoc" (callback &rest ignored))
 (declare-function jai-ts-mode-xref-backend "jai-ts-mode-xref" ())
 ;; Also support loading the checkout directly with `load-file'.
 (let ((load-path (if load-file-name
@@ -65,7 +67,8 @@
                    load-path)))
   (require 'jai-ts-mode-scope)
   (require 'jai-ts-mode-index)
-  (require 'jai-ts-mode-xref))
+  (require 'jai-ts-mode-xref)
+  (require 'jai-ts-mode-eldoc))
 
 (defcustom jai-ts-mode-hook nil
   "Hook run after entering `jai-ts-mode`."
@@ -435,6 +438,8 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
                                       eos)))))))
 
     (treesit-major-mode-setup)
+    (when jai-ts-mode-enable-eldoc
+      (add-hook 'eldoc-documentation-functions #'jai-ts-mode-eldoc nil t))
     (when jai-ts-mode-enable-xref
       (add-hook 'xref-backend-functions #'jai-ts-mode-xref-backend nil t))
     (add-hook 'jit-lock-after-change-extend-region-functions

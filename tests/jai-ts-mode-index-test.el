@@ -50,5 +50,27 @@
       (should-not (gethash "z" lib))
       (should-not (gethash "q" lib)))))
 
+(ert-deftest jai-ts-mode-index-does-not-cross-shared-dependencies ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"common.jai\";")
+        ("other.jai" . "#load \"common.jai\"; unrelated :: 1;")
+        ("common.jai" . "shared :: 2;"))
+    (let ((table (jai-ts-mode-index-visible)))
+      (should (gethash "shared" table))
+      (should-not (gethash "unrelated" table)))))
+
+(ert-deftest jai-ts-mode-index-alias-shadow-and-reexports ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"common.jai\"; #scope_file Lib :: #import \"Stuff\"; using, /*c*/ only(x) Lib;")
+        ("common.jai" . "Lib :: #import \"Other\";")
+        ("modules/Stuff.jai" . "#scope_export #import \"Inner\";")
+        ("modules/Inner.jai" . "x :: 1; y :: 2;")
+        ("modules/Other.jai" . "unrelated :: 3;"))
+    (let ((table (jai-ts-mode-index-visible)) (ns (jai-ts-mode-index-visible "Lib")))
+      (should (gethash "x" table))
+      (should-not (gethash "y" table))
+      (should (gethash "y" ns))
+      (should-not (gethash "unrelated" ns)))))
+
 (provide 'jai-ts-mode-index-test)
 ;;; jai-ts-mode-index-test.el ends here
