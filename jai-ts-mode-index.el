@@ -397,10 +397,21 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                     (file-name-directory (directory-file-name dir))))))
     parents))
 
+(defun jai-ts-mode-index--canonical (file directories)
+  "Resolve FILE, sharing parent directory truenames for one load traversal."
+  (if (or (memq system-type '(windows-nt ms-dos cygwin))
+          (not (file-name-absolute-p file)) (file-symlink-p file))
+      (file-truename file)
+    (let ((dir (file-name-directory file)))
+      (concat (or (gethash dir directories)
+                  (puthash dir (file-name-as-directory (file-truename dir)) directories))
+              (file-name-nondirectory file)))))
+
 (defun jai-ts-mode-index--closure (file &optional reverse anonymous-entries)
   "Visit #load edges once.  REVERSE includes verified parent source files.
 Reuse ANONYMOUS-ENTRIES for a root without a visited file."
-  (let ((todo (list file)) (seen (make-hash-table :test #'equal)) result)
+  (let ((todo (list file)) (seen (make-hash-table :test #'equal))
+        (directories (make-hash-table :test #'equal)) result)
     ;; Only climb from the source and its parents.  A shared dependency
     ;; does not make every other application loading it part of ours.
     (when (and file reverse)
@@ -412,7 +423,7 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
               (push parent up))))))
     (while todo
       (let* ((path (pop todo))
-             (key (and path (file-truename path))))
+             (key (and path (jai-ts-mode-index--canonical path directories))))
         (unless (gethash key seen)
           (puthash key t seen)
           (let ((entries (if (and (not path) anonymous-entries) anonymous-entries
@@ -665,24 +676,29 @@ resolution context.  Ordinary private declarations stay in the overlay."
                       (and (not (buffer-modified-p))
                            (equal (visited-file-modtime) (car previous))))))))))
 
-(defun jai-ts-mode-index--fresh-p (base)
-  "Check all recorded dependency versions and missing candidates in BASE."
+(defun jai-ts-mode-index--fresh-p (base checked)
+  "Validate BASE, reusing versions CHECKED during the current graph walk."
   (and (< (float-time) (jai-ts-mode-index--base-expires base))
        (cl-loop for file being the hash-keys of (jai-ts-mode-index--base-versions base)
                 using (hash-values previous)
-                always (jai-ts-mode-index--unchanged-p file previous))))
+                always (or (and previous (equal previous (gethash file checked)))
+                           (jai-ts-mode-index--unchanged-p file previous)))))
 
 (defun jai-ts-mode-index--base-for-buffer (entries)
   "Rediscover the load graph and validate every dependency before reuse."
   (let* ((graph (if buffer-file-name (jai-ts-mode-index--application)
                   (jai-ts-mode-index--closure nil nil entries)))
          (key (and buffer-file-name (jai-ts-mode-index--application-key graph)))
-         (old (and key (gethash key jai-ts-mode-index--applications))))
-    (if (and old (jai-ts-mode-index--fresh-p old))
+         (old (and key (gethash key jai-ts-mode-index--applications)))
+         (checked (make-hash-table :test #'equal)))
+    (when key
+      (dolist (source graph)
+        (puthash (car source) (car (gethash (car source) jai-ts-mode-index--files)) checked)))
+    (if (and old (jai-ts-mode-index--fresh-p old checked))
         (progn (cl-incf jai-ts-mode-index--application-hits) old)
       (cl-incf jai-ts-mode-index--application-misses)
       (let* ((jai-ts-mode-index--graph graph)
-             (jai-ts-mode-index--observed (make-hash-table :test #'equal))
+             (jai-ts-mode-index--observed checked)
              ;; The overlay alone promotes the current file's overloads.
              (deps (jai-ts-mode-index--dependencies nil t))
              (public (cdr deps))
@@ -693,9 +709,6 @@ resolution context.  Ordinary private declarations stay in the overlay."
                                       collect (jai-ts-mode-entry-name e))
                     :expires (+ 3 (float-time)))))
         (when key
-          (dolist (source graph)
-            (puthash (car source) (car (gethash (car source) jai-ts-mode-index--files))
-                     jai-ts-mode-index--observed))
           (puthash key base jai-ts-mode-index--applications))
         base))))
 

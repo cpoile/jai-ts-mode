@@ -113,6 +113,19 @@
                      (mapcar (lambda (e) (file-name-nondirectory (jai-ts-mode-entry-file e)))
                              (gethash "f" (jai-ts-mode-index-visible))))))))
 
+(ert-deftest jai-ts-mode-cache-symlink-loads ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"src/unit.jai\"; #load \"alias/unit.jai\"; #load \"unit.jai\";")
+        ("src/unit.jai" . "one :: 1;") ("src/other.jai" . "two :: 2;"))
+    (skip-unless (condition-case nil
+                     (progn (make-symbolic-link "src" "alias")
+                            (make-symbolic-link "src/unit.jai" "unit.jai") t)
+                   (file-error nil)))
+    (should (= 2 (length (jai-ts-mode-index--application))))
+    (make-symbolic-link "src/other.jai" "unit.jai" t)
+    (should (= 3 (length (jai-ts-mode-index--application))))
+    (should (gethash "two" (jai-ts-mode-index-visible)))))
+
 (ert-deftest jai-ts-mode-cache-cycle-overload-order ()
   (jai-ts-mode-test-project
       '(("a.jai" . "#load \"b.jai\";")
