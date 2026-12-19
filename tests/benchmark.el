@@ -76,38 +76,7 @@
              (funcall fn)))
           (princ (format "%d source files indexed\n" (hash-table-count jai-ts-mode-index--files))))))))
 
-(defun jai-ts-mode-bench--generate (root files)
-  "Build one application with FILES 500-line units under ROOT."
-  (let ((default-directory root))
-    (make-directory "world")
-    (with-temp-file "main.jai"
-      (insert "main :: () { p : Point_0; sprint(p.x, 1.0); }\n")
-      (dotimes (i files)
-        (insert (format "#load \"world/%d.jai\";\n" i))
-        (with-temp-file (format "world/%d.jai" i)
-          (dotimes (j 25)
-            (let ((k (+ (* i 25) j)))
-              (insert (format "Point_%d :: struct {
-    x, y, z: float;
-    velocity: float;
-    flags: u32;
-}
-
-// Advance a simulated entity by one time step.
-%s :: (delta: float, scale: float) -> float {
-    state: Point_%d;
-    state.velocity = scale;
-    state.x += delta * state.velocity;
-    if state.x > 100 {
-        state.x = 0;
-        state.flags = 1;
-    }
-    return state.x;
-}
-
-MAX_SPEED_%d :: 100.0;
-
-" k (if (= (1+ k) (* files 25)) "sprint" (format "advance_%d" k)) k k)))))))))
+(load (expand-file-name "benchmark-project.el" (file-name-directory load-file-name)) nil t)
 
 (unless (and noninteractive (= 2 (length command-line-args-left)))
   (error "Pass FILE CALL-PREFIX or --generate FILE-COUNT"))

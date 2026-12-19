@@ -222,10 +222,11 @@ emacs -Q --batch -L . -l tests/benchmark.el /path/to/main.jai 'print('
 
 
 For a synthetic stress test, =--generate 600= creates 600 units of 500 lines
-each and a main file that loads them all. The lookup targets the last unit.
-This measures a large, flat application with many distinct identifiers.
-It does not model complex imports or deep type inference. The temporary
-project is removed when the benchmark finishes.
+each, plus 12 modules, 60 group loaders and a main file. Gameplay and
+Rendering share dependencies through public imports. The lookup targets
+the final Gameplay unit. A second call uses a directory import alias.
+The benchmark isolates this synthetic project from the installed SDK
+and removes it when finished. Procedure bodies are intentionally simple.
 
 #+begin_src sh
 emacs -Q --batch -L . -l tests/benchmark.el --generate 600
