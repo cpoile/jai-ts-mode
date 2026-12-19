@@ -58,6 +58,8 @@
   :type 'boolean
   :group 'jai-ts)
 
+(defvar jai-ts-mode-enable-completion)
+(declare-function jai-ts-mode-completion-at-point "jai-ts-mode-completion" ())
 (defvar jai-ts-mode-enable-eldoc)
 (declare-function jai-ts-mode-eldoc "jai-ts-mode-eldoc" (callback &rest ignored))
 (declare-function jai-ts-mode-xref-backend "jai-ts-mode-xref" ())
@@ -68,7 +70,8 @@
   (require 'jai-ts-mode-scope)
   (require 'jai-ts-mode-index)
   (require 'jai-ts-mode-xref)
-  (require 'jai-ts-mode-eldoc))
+  (require 'jai-ts-mode-eldoc)
+  (require 'jai-ts-mode-completion))
 
 (defcustom jai-ts-mode-hook nil
   "Hook run after entering `jai-ts-mode`."
@@ -438,6 +441,8 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
                                       eos)))))))
 
     (treesit-major-mode-setup)
+    (when jai-ts-mode-enable-completion
+      (add-hook 'completion-at-point-functions #'jai-ts-mode-completion-at-point nil t))
     (when jai-ts-mode-enable-eldoc
       (add-hook 'eldoc-documentation-functions #'jai-ts-mode-eldoc nil t))
     (when jai-ts-mode-enable-xref
