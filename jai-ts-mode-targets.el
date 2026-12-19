@@ -1,0 +1,61 @@
+;;; jai-ts-mode-targets.el --- Resolve Jai call and initializer targets -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: MIT
+;;; Code:
+(require 'jai-ts-mode-types)
+
+(defun jai-ts-mode-targets-label-p (node)
+  "Whether NODE names a field or parameter, independently of lexical scope."
+  (and (equal (treesit-node-field-name node) "name")
+       (equal (treesit-node-type (treesit-node-parent node)) "field_initializer")))
+
+(defun jai-ts-mode-targets--parameter (entry name)
+  "Locate NAME in ENTRY's signature without retaining syntax nodes."
+  (when-let* ((param (assoc name (jai-ts-mode-entry-parameters entry)))
+              (offset (nth 4 param)))
+    (let ((pos (+ (jai-ts-mode-index-position entry) offset)))
+      (if (jai-ts-mode-entry-version entry)
+          (jai-ts-mode-entry-create :name name :kind "parameter" :scope 'local
+                                    :file (jai-ts-mode-entry-file entry)
+                                    :version (jai-ts-mode-entry-version entry)
+                                    :pos pos :line :unknown)
+        (let ((id (treesit-node-at pos 'jai)))
+          (jai-ts-mode-index--entry (treesit-node-parent id) id buffer-file-name 'local))))))
+
+(defun jai-ts-mode-targets--label (name node)
+  "Resolve a label against its direct owner, never an unrelated global."
+  (let* ((owner (treesit-node-parent (treesit-node-parent node)))
+         (locals (jai-ts-mode-visible-locals node (treesit-node-start node))))
+    (pcase (treesit-node-type owner)
+      ("struct_literal"
+       (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e)))
+                   (car (jai-ts-mode-types--expression owner locals 0 0))))
+      ("assignment_parameters"
+       (let* ((call (treesit-node-parent owner))
+              (fn (treesit-node-child-by-field-name call "function"))
+              (entries
+               (pcase (treesit-node-type fn)
+                 ("identifier" (jai-ts-mode-types--lookup (treesit-node-text fn t) nil locals))
+                 ("member_expression"
+                  (when-let* ((id (treesit-node-child-by-field-name fn "member")))
+                    (jai-ts-mode-types-lookup (treesit-node-text id t) id))))))
+         (cl-loop for e in (jai-ts-mode-index-hydrate-entries
+                            (jai-ts-mode-call-filter entries call locals))
+                  for param = (jai-ts-mode-targets--parameter e name)
+                  when param collect param))))))
+
+(defun jai-ts-mode-targets (name node &optional shared)
+  "Return source declarations of NAME at NODE for jumps and references.
+SHARED is a common table for unqualified names in a reference search."
+  (if (and node (jai-ts-mode-targets-label-p node))
+      (jai-ts-mode-targets--label name node)
+    (let* ((member (and node (equal (treesit-node-field-name node) "member")))
+           (fn (if member (treesit-node-parent node) node))
+           (entries (if (and shared (not member)) (gethash name shared)
+                      (jai-ts-mode-types-lookup name node))))
+      (if (and (cdr entries) fn (equal (treesit-node-field-name fn) "function"))
+          (jai-ts-mode-call-filter entries (treesit-node-parent fn)
+                                   (jai-ts-mode-visible-locals node (treesit-node-start node)))
+        entries))))
+
+(provide 'jai-ts-mode-targets)
+;;; jai-ts-mode-targets.el ends here

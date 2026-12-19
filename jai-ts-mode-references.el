@@ -4,7 +4,7 @@
 
 (require 'project)
 (require 'xref)
-(require 'jai-ts-mode-types)
+(require 'jai-ts-mode-targets)
 
 (defcustom jai-ts-mode-reference-scope 'project
   "Where to check references to resolved non-local names.
@@ -21,19 +21,16 @@ files reported by project.el.  Nil delegates non-local searches."
 
 (defun jai-ts-mode-references--targets (name node)
   "Resolve the declaration or use at NODE to source coordinates."
-  (if (jai-ts-mode-declaration-name-p node)
-      (list (cons buffer-file-name (treesit-node-start node)))
-    (let* ((member (equal (treesit-node-field-name node) "member"))
-           (fn (if member (treesit-node-parent node) node))
-           (parent (treesit-node-parent fn))
-           (entries (if (and (not member) jai-ts-mode-references--shared)
-                        (gethash name jai-ts-mode-references--shared)
-                      (jai-ts-mode-types-lookup name node))))
-      (mapcar #'jai-ts-mode-references--identity
-              (if (and (cdr entries) (equal (treesit-node-field-name fn) "function"))
-                  (jai-ts-mode-call-filter entries parent
-                                           (jai-ts-mode-visible-locals node (treesit-node-start node)))
-                entries)))))
+  (let ((binding (and (not (equal (treesit-node-field-name node) "member"))
+                      (not (jai-ts-mode-targets-label-p node))
+                      (assoc name (jai-ts-mode-visible-locals node (treesit-node-start node))))))
+    (cond
+     ((jai-ts-mode-declaration-name-p node)
+      (list (cons buffer-file-name (treesit-node-start node))))
+     (binding
+      (when (cdr binding) (list (cons buffer-file-name (treesit-node-start (cdr binding))))))
+     (t (mapcar #'jai-ts-mode-references--identity
+                (jai-ts-mode-targets name node jai-ts-mode-references--shared))))))
 
 (defun jai-ts-mode-references--files (graph project)
   (let ((files (mapcar #'car graph)))
@@ -53,10 +50,6 @@ files reported by project.el.  Nil delegates non-local searches."
         (when (and (equal (treesit-node-type node) "identifier")
                    (= pos (treesit-node-start node)) (= (point) (treesit-node-end node))
                    (not (jai-ts-mode-declaration-name-p node))
-                   (not (and (equal (treesit-node-type (treesit-node-parent node)) "field_initializer")
-                             (equal (treesit-node-field-name node) "name")))
-                   (or (equal (treesit-node-field-name node) "member")
-                       (not (assoc name (jai-ts-mode-visible-locals node pos))))
                    (save-excursion
                      (seq-intersection targets (jai-ts-mode-references--targets name node) #'equal)))
           (push (xref-make-match

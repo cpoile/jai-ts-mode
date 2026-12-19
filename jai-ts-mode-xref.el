@@ -85,7 +85,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
   (if-let* ((spec (and node (jai-ts-mode-source-directive node))))
       (when-let* ((file (jai-ts-mode-index-resolve spec (jai-ts-mode-index-directory))))
         (list (jai-ts-mode-xref--entry file)))
-    (let ((entries (jai-ts-mode-types-lookup name node)))
+    (let ((entries (jai-ts-mode-targets name node)))
       (jai-ts-mode-index-hydrate-entries
        (cl-loop for e in entries unless (jai-ts-mode-entry-spec e) collect e))
       (delq nil (mapcar #'jai-ts-mode-xref--source-item entries)))))
@@ -116,7 +116,15 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
   (let (matches)
     (cond
      ((jai-ts-mode-xref-local-p identifier)
-      (mapcar #'jai-ts-mode-xref--item (cdr (jai-ts-mode-xref--local))))
+      (save-restriction
+        (widen)
+        (let* ((positions (jai-ts-mode-xref--local))
+               (id (treesit-node-at (car positions) 'jai)))
+          ;; A procedure parameter can also have named uses in its callers.
+          (if (and (equal (treesit-node-type (treesit-node-parent id)) "parameter")
+                   (setq matches (jai-ts-mode-references identifier id)))
+              (cdr matches)
+            (mapcar #'jai-ts-mode-xref--item (cdr positions))))))
      ((setq matches (jai-ts-mode-references identifier (jai-ts-mode-xref--node))) (cdr matches))
      (jai-ts-mode-xref-fallback-backend
       (xref-backend-references jai-ts-mode-xref-fallback-backend identifier))

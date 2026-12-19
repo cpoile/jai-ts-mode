@@ -191,16 +191,18 @@ Use an absolute local path for custom build layouts."
         (setq node prev))
       (when lines (string-join lines "\n")))))
 
-(defun jai-ts-mode-index--parameters (proc)
-  "Return (NAME TEXT VARIADIC TYPE) records from PROC's direct parameters."
+(defun jai-ts-mode-index--parameters (proc start)
+  "Return (NAME TEXT VARIADIC TYPE OFFSET) for PROC, relative to START."
   (when-let* ((params (jai-ts-mode-index-child proc "named_parameters")))
     (cl-loop for param in (treesit-node-children params t)
              when (equal (treesit-node-type param) "parameter")
-             collect (let ((type (treesit-node-child-by-field-name param "type")))
-                       (list (treesit-node-text (treesit-node-child-by-field-name param "name") t)
+             collect (let ((type (treesit-node-child-by-field-name param "type"))
+                           (id (treesit-node-child-by-field-name param "name")))
+                       (list (treesit-node-text id t)
                              (treesit-node-text param t)
                              (and (jai-ts-mode-index-child type "varargs_type") t)
-                             (treesit-node-text type t))))))
+                             (treesit-node-text type t)
+                             (and id (- (treesit-node-start id) start)))))))
 
 (defvar jai-ts-mode-index--line nil)
 (defvar jai-ts-mode-index--summary nil
@@ -266,7 +268,7 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                                        (buffer-substring-no-properties start end))))))
            (type (unless (or proc (equal kind "struct_declaration"))
                    (jai-ts-mode-index--entry-type node id kind value)))
-           (parameters (and proc (jai-ts-mode-index--parameters proc)))
+           (parameters (and proc (jai-ts-mode-index--parameters proc (point))))
            (returns (when result
                       (cl-loop for part in (treesit-node-children result t)
                                for rtype = (pcase (treesit-node-type part)
