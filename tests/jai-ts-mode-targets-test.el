@@ -73,5 +73,25 @@
     (search-forward "x")
     (should (equal '(("main.jai" 2 9)) (jai-ts-mode-test-targets "x")))))
 
+(ert-deftest jai-ts-mode-targets-local-overloads ()
+  (jai-ts-mode-test-project
+      '(("main.jai" . "main :: () {\n f :: (x: int) { use(x); }\n f :: (x: bool) { use(x); }\n f(x = 1);\n f(x = true);\n}"))
+    (cl-letf (((symbol-function 'project-current) (lambda (&rest _) (ert-fail "Escaped local scope"))))
+      (goto-char 1) (search-forward "f")
+      (should (equal '(("main.jai" 4 1)) (jai-ts-mode-test-targets "f" t)))
+      (search-forward "x")
+      (should (equal '(("main.jai" 2 21) ("main.jai" 4 3)) (jai-ts-mode-test-targets "x" t)))
+      (search-forward "\n f(") (backward-char)
+      (should (equal '(("main.jai" 2 1)) (jai-ts-mode-test-targets "f")))
+      (should (equal '(("main.jai" 4 1)) (jai-ts-mode-test-targets "f" t)))
+      (search-forward "\n f(") (backward-char)
+      (should (equal '(("main.jai" 3 1)) (jai-ts-mode-test-targets "f"))))))
+
+(ert-deftest jai-ts-mode-targets-field-wont-jump-to-global ()
+  (jai-ts-mode-test-project
+      '(("main.jai" . "x :: 1; V :: struct { x: int; } main :: () { v := V.{x = 2}; }"))
+    (goto-char 1) (search-forward "{ x")
+    (should (equal '(("main.jai" 1 22)) (jai-ts-mode-test-targets "x")))))
+
 (provide 'jai-ts-mode-targets-test)
 ;;; jai-ts-mode-targets-test.el ends here

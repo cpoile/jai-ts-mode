@@ -31,6 +31,10 @@ files reported by project.el.  Nil delegates non-local searches."
     (cond
      ((jai-ts-mode-declaration-name-p node)
       (list (jai-ts-mode-references--coordinate buffer-file-name (treesit-node-start node))))
+     ((and (cdr binding)
+           (equal (treesit-node-type (treesit-node-parent (cdr binding))) "procedure_declaration"))
+      (mapcar #'jai-ts-mode-references--identity
+              (jai-ts-mode-targets-local-procedures name node (cdr binding))))
      (binding
       (when (cdr binding) (list (jai-ts-mode-references--coordinate buffer-file-name (treesit-node-start (cdr binding))))))
      (t (mapcar #'jai-ts-mode-references--identity
@@ -46,7 +50,7 @@ files reported by project.el.  Nil delegates non-local searches."
 
 (defun jai-ts-mode-references--matches (name targets)
   "Check complete identifier tokens against TARGETS, skipping shadowing locals."
-  (let ((case-fold-search nil) results)
+  (let ((case-fold-search nil) (jai-ts-mode-types--memo (make-hash-table :test #'equal)) results)
     (goto-char (point-min))
     (while (search-forward name nil t)
       (let* ((pos (- (point) (length name)))

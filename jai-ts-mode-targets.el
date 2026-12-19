@@ -27,7 +27,9 @@
          (locals (jai-ts-mode-visible-locals node (treesit-node-start node))))
     (pcase (treesit-node-type owner)
       ("struct_literal"
-       (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e)))
+       (seq-filter (lambda (e) (and (equal name (jai-ts-mode-entry-name e))
+                                    (equal (jai-ts-mode-entry-kind e) "variable_declaration")
+                                    (not (eq (jai-ts-mode-entry-scope e) 'enum-member))))
                    (car (if (treesit-node-child-by-field-name owner "type")
                             (jai-ts-mode-types--expression owner locals 0 0)
                           (jai-ts-mode-context-expected owner locals)))))
@@ -44,6 +46,26 @@
                             (jai-ts-mode-call-filter entries call locals))
                   for param = (jai-ts-mode-targets--parameter e name)
                   when param collect param))))))
+
+(defun jai-ts-mode-targets-local-procedures (name node binding)
+  "Find the overloads selected at NODE for local procedure BINDING."
+  (if (jai-ts-mode-declaration-name-p node)
+      (list (jai-ts-mode-index--entry (treesit-node-parent node) node buffer-file-name 'local))
+    (let ((scope (treesit-node-parent (treesit-node-parent binding))))
+      (jai-ts-mode-call-filter
+       (jai-ts-mode-local-overloads scope name)
+       (and (equal (treesit-node-field-name node) "function") (treesit-node-parent node))
+       (jai-ts-mode-visible-locals node (treesit-node-start node))))))
+
+(defun jai-ts-mode-targets-member-declaration-p (node)
+  "Whether NODE declares an aggregate member, including a promoted field."
+  (and node (jai-ts-mode-declaration-name-p node)
+       (let* ((parent (treesit-node-parent (treesit-node-parent node)))
+              (block (if (equal (treesit-node-type parent) "using_statement")
+                         (treesit-node-parent parent) parent)))
+         (and (equal (treesit-node-type block) "block")
+              (member (treesit-node-type (treesit-node-parent block))
+                      '("struct_declaration" "struct_type" "enum_declaration" "enum_type"))))))
 
 (defun jai-ts-mode-targets (name node &optional shared)
   "Return source declarations of NAME at NODE for jumps and references.

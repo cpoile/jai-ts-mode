@@ -85,10 +85,12 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
   (if-let* ((spec (and node (jai-ts-mode-source-directive node))))
       (when-let* ((file (jai-ts-mode-index-resolve spec (jai-ts-mode-index-directory))))
         (list (jai-ts-mode-xref--entry file)))
-    (let ((entries (jai-ts-mode-targets name node)))
-      (jai-ts-mode-index-hydrate-entries
-       (cl-loop for e in entries unless (jai-ts-mode-entry-spec e) collect e))
-      (delq nil (mapcar #'jai-ts-mode-xref--source-item entries)))))
+    (if (jai-ts-mode-targets-member-declaration-p node)
+        (list (jai-ts-mode-xref--item (treesit-node-start node)))
+      (let ((entries (jai-ts-mode-targets name node)))
+        (jai-ts-mode-index-hydrate-entries
+         (cl-loop for e in entries unless (jai-ts-mode-entry-spec e) collect e))
+        (delq nil (mapcar #'jai-ts-mode-xref--source-item entries))))))
 
 (cl-defmethod xref-backend-identifier-at-point ((_backend (eql jai-ts-mode)))
   (when-let* ((node (jai-ts-mode-xref--node)))
@@ -104,13 +106,28 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
 (cl-defmethod xref-backend-definitions ((_backend (eql jai-ts-mode)) identifier)
   (let ((at-point (equal identifier (xref-backend-identifier-at-point 'jai-ts-mode))))
     (or (when-let* ((decl (and at-point (car (jai-ts-mode-xref--local)))))
-          (list (jai-ts-mode-xref--item decl)))
+          (save-restriction
+            (widen)
+            (let ((id (treesit-node-at decl 'jai)))
+              (if (equal (treesit-node-type (treesit-node-parent id)) "procedure_declaration")
+                  (mapcar #'jai-ts-mode-xref--source-item
+                          (jai-ts-mode-targets-local-procedures identifier (jai-ts-mode-xref--node) id))
+                (list (jai-ts-mode-xref--item decl))))))
         (save-restriction
           (widen)
           (jai-ts-mode-xref--source-definitions
            (and at-point (jai-ts-mode-xref--node)) identifier))
         (when jai-ts-mode-xref-fallback-backend
           (xref-backend-definitions jai-ts-mode-xref-fallback-backend identifier)))))
+
+(defun jai-ts-mode-xref--procedure-references (name node root)
+  "Match overloads and named arguments within lexical ROOT only."
+  (let ((targets (jai-ts-mode-references--targets name node)))
+    (cl-loop for id in (treesit-query-capture
+                        root `(((identifier) @id (:equal @id ,name))) nil nil t)
+             when (and (not (jai-ts-mode-declaration-name-p id))
+                       (seq-intersection targets (jai-ts-mode-references--targets name id) #'equal))
+             collect (jai-ts-mode-xref--item (treesit-node-start id)))))
 
 (cl-defmethod xref-backend-references ((_backend (eql jai-ts-mode)) identifier)
   (let (matches)
@@ -119,12 +136,19 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
       (save-restriction
         (widen)
         (let* ((positions (jai-ts-mode-xref--local))
-               (id (treesit-node-at (car positions) 'jai)))
-          ;; A procedure parameter can also have named uses in its callers.
-          (if (and (equal (treesit-node-type (treesit-node-parent id)) "parameter")
-                   (setq matches (jai-ts-mode-references identifier id)))
-              (cdr matches)
-            (mapcar #'jai-ts-mode-xref--item (cdr positions))))))
+               (id (treesit-node-at (car positions) 'jai))
+               (kind (treesit-node-type (treesit-node-parent id)))
+               (owner (jai-ts-mode--procedure id)))
+          (cond
+           ((equal kind "procedure_declaration")
+            (jai-ts-mode-xref--procedure-references
+             identifier (jai-ts-mode-xref--node) (treesit-node-parent (treesit-node-parent id))))
+           ((and (equal kind "parameter") (jai-ts-mode--procedure owner))
+            (jai-ts-mode-xref--procedure-references identifier id (jai-ts-mode--binding-root id)))
+           ((and (equal kind "parameter") (equal (treesit-node-type owner) "procedure_declaration")
+                 (setq matches (jai-ts-mode-references identifier id)))
+            (cdr matches))
+           (t (mapcar #'jai-ts-mode-xref--item (cdr positions)))))))
      ((setq matches (jai-ts-mode-references identifier (jai-ts-mode-xref--node))) (cdr matches))
      (jai-ts-mode-xref-fallback-backend
       (xref-backend-references jai-ts-mode-xref-fallback-backend identifier))
