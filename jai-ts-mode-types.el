@@ -8,7 +8,7 @@
   "Read direct fields only.  Keep parser nodes out of the shared index."
   (save-restriction
     (widen)
-    (let* ((id (treesit-node-at (jai-ts-mode-entry-pos entry) 'jai))
+    (let* ((id (treesit-node-at (jai-ts-mode-index-position entry) 'jai))
            (decl (treesit-node-parent id))
            (block (jai-ts-mode-index-child decl "block"))
            fields)

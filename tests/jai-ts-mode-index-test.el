@@ -88,5 +88,29 @@
       (erase-buffer)
       (should-not (gethash "new" (jai-ts-mode-index-visible))))))
 
+(ert-deftest jai-ts-mode-index-alias-invalidation ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#load \"common.jai\"; #scope_file using Lib;")
+        ("common.jai" . "Lib :: #import \"Stuff\";")
+        ("modules/Stuff.jai" . "x :: 1;"))
+    (let ((jai-ts-mode-index-typing t))
+      (dolist (ns '(nil "Lib")) (should (gethash "x" (jai-ts-mode-index-visible ns))))
+      (goto-char (point-max)) (insert " Lib :: 1;")
+      (dolist (ns '(nil "Lib")) (should-not (gethash "x" (jai-ts-mode-index-visible ns)))))))
+
+(ert-deftest jai-ts-mode-index-body-edits ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "main :: () { v: V; v.x; } V :: struct { x: int; }"))
+    (let ((jai-ts-mode-index-typing t))
+      (goto-char 1) (search-forward "v: V;")
+      (jai-ts-mode-index-visible)
+      (insert "  \n  ")
+      (cl-letf (((symbol-function 'jai-ts-mode-index--scan)
+                 (lambda (&rest _) (error "Unnecessary body rescan"))))
+        (let ((entry (car (gethash "V" (jai-ts-mode-index-visible)))))
+          (should (equal "x" (jai-ts-mode-entry-name (car (jai-ts-mode-types--members entry)))))))
+      (insert "} renamed :: () {")
+      (should (gethash "renamed" (jai-ts-mode-index-visible))))))
+
 (provide 'jai-ts-mode-index-test)
 ;;; jai-ts-mode-index-test.el ends here
