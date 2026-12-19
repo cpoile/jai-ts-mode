@@ -39,15 +39,15 @@ Restart Emacs after replacing an already-loaded library and verify
 =M-: (treesit-ready-p 'jai)= returns =t=.
 
 ** Installation
-With =use-package=:
+Clone [[https://github.com/cpoile/jai-ts-mode][jai-ts-mode]] and keep all =jai-ts-mode*.el= files together.
+With built-in =use-package=, point =:load-path= at your checkout.
 #+begin_src elisp
 (use-package jai-ts-mode
-  :ensure (:host github :repo "cpoile/jai-ts-mode")
+  :load-path "/path/to/jai-ts-mode"
   :mode "\\.jai\\'")
 #+end_src
 
-For a manual installation, keep all =jai-ts-mode*.el= files together and
-add the checkout directory to the load path.
+You can also load the checkout directly.
 
 #+begin_src elisp
 (add-to-list 'load-path "/path/to/jai-ts-mode")
