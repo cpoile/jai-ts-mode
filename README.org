@@ -146,6 +146,14 @@ Set =jai-ts-mode-enable-completion= or =jai-ts-mode-enable-eldoc= to =nil=
 before entering the mode to disable either provider independently. Neither
 option changes the global completion or Eldoc settings.
 
+** Scanning unopened files
+Tree-sitter indexes unopened files by default. To try a faster scan on
+large projects with simple declarations, set =jai-ts-mode-index-fast-scan=
+to =t= before the first lookup. This experimental option applies to new
+disk scans only. It skips procedure bodies and falls back to Tree-sitter
+for the whole file when it encounters unsupported syntax. Incomplete files
+can produce different results. Visiting buffers always use Tree-sitter.
+
 ** Index memory and diagnostics
 =M-x jai-ts-mode-stats= reports indexed files and declarations, shared
 indexes, snapshots, cache hits, misses, evictions and estimated Lisp storage
@@ -205,6 +213,15 @@ For sticky function headers with [[https://github.com/alphapapa/topsy.el][topsy.
 Run the ERT suite with the compiled parser installed:
 #+begin_src sh
 emacs -Q --batch -l tests/run.el
+#+end_src
+
+To compare the experimental scanner against Tree-sitter, pass local files
+or directories. The command compares all lightweight declaration fields in
+source order, reports fallback counts and exits unsuccessfully on a mismatch
+or if the scanner accepts no files.
+
+#+begin_src sh
+emacs -Q --batch -L . -l tests/compare-scanner.el /path/to/project
 #+end_src
 
 To measure cold, warm and edited lookups, pass a local source and the literal
