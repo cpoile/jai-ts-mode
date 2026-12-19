@@ -434,7 +434,7 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
               #'jai-ts-mode--extend-font-lock-region-for-static-if nil t)))
 
 ;;;###autoload
-(when (and (require 'treesit nil t) (treesit-ready-p 'jai))
+(when (and (require 'treesit nil t) (treesit-ready-p 'jai t))
   (add-to-list 'auto-mode-alist '("\\.jai\\'" . jai-ts-mode)))
 
 ;; to reset to nothing:

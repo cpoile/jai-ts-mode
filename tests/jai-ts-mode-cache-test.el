@@ -24,6 +24,19 @@
       (should (jai-ts-mode-index-get "new" (jai-ts-mode-index-view)))
       (should-not (jai-ts-mode-index-get "new" first)))))
 
+(ert-deftest jai-ts-mode-cache-names-survive-overlay-removals ()
+  (jai-ts-mode-test-project '(("app.jai" . "first :: 1; second :: 2; third :: 3;"))
+    (let* ((jai-ts-mode-index-typing t)
+           (before (jai-ts-mode-index-view))
+           (names (jai-ts-mode-index-names before)))
+      (should (eq names (jai-ts-mode-index-names before)))
+      (goto-char 1) (search-forward "second") (replace-match "renamed")
+      (let ((after (jai-ts-mode-index-names (jai-ts-mode-index-view))))
+        (should-not (member "second" after))
+        (should (member "renamed" after)))
+      (should (member "second" (jai-ts-mode-index-names before)))
+      (should-not (member "renamed" (jai-ts-mode-index-names before))))))
+
 (ert-deftest jai-ts-mode-cache-private-import-and-removal ()
   (jai-ts-mode-test-project
       '(("app.jai" . "#load \"unit.jai\"; #scope_file #import \"Lib\";")

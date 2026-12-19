@@ -622,7 +622,7 @@ With INCLUDE-CURRENT keep the whole graph in source order for shared use."
 ;; A shared application owns imported and module-level declarations.  Never
 ;; mutate its tables when a file has private names or an edited declaration.
 (cl-defstruct (jai-ts-mode-index--base (:constructor jai-ts-mode-index--make-base))
-  imports public sources aliases expires versions)
+  imports public sources aliases expires versions names)
 (cl-defstruct (jai-ts-mode-index--view (:constructor jai-ts-mode-index--make-view))
   base overlay)
 
@@ -738,19 +738,25 @@ resolution context.  Ordinary private declarations stay in the overlay."
                    (gethash name (jai-ts-mode-index--base-imports base)))))))
 
 (defun jai-ts-mode-index-names (view)
-  "Enumerate unique visible names without copying the shared tables."
+  "Return unique visible names.  Treat the returned list as read-only."
   (if (hash-table-p view) (hash-table-keys view)
     (let* ((base (jai-ts-mode-index--view-base view))
            (public (jai-ts-mode-index--base-public base))
            (imports (jai-ts-mode-index--base-imports base))
            (overlay (jai-ts-mode-index--view-overlay view))
-           (names (hash-table-keys imports)) removed)
-      (maphash (lambda (name _) (unless (gethash name imports) (push name names))) public)
+           (names (or (jai-ts-mode-index--base-names base)
+                      (setf (jai-ts-mode-index--base-names base)
+                            (let ((all (hash-table-keys imports)))
+                              (maphash (lambda (name _)
+                                         (unless (gethash name imports) (push name all)))
+                                       public)
+                              all))))
+           removed)
       (maphash (lambda (name values)
                  (cond ((not values) (setq removed t))
                        ((not (or (gethash name imports) (gethash name public))) (push name names))))
                overlay)
-      (if removed (cl-delete-if-not (lambda (n) (gethash n overlay t)) names) names))))
+      (if removed (cl-remove-if-not (lambda (n) (gethash n overlay t)) names) names))))
 
 (defun jai-ts-mode-index-visible (&optional namespace)
   "Return visible names as a flat table for callers requiring a hash table."

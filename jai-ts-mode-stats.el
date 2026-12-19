@@ -74,6 +74,7 @@
                   (puthash base t bases)
                   (dolist (source (jai-ts-mode-index--base-sources base))
                     (puthash (cdr source) t sources))
+                  (cl-incf tables (* 16 (length (jai-ts-mode-index--base-names base))))
                   (cl-incf tables (jai-ts-mode-stats--table-size (jai-ts-mode-index--base-public base)))
                   (cl-incf tables (jai-ts-mode-stats--table-size (jai-ts-mode-index--base-imports base) t)))))))))
     (let ((records (jai-ts-mode-stats--records sources)))
