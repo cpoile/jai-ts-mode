@@ -1454,7 +1454,7 @@ With INCLUDE-CURRENT keep the whole graph in source order for shared use."
 ;; A shared application owns imported and module-level declarations.  Never
 ;; mutate its tables when a file has private names or an edited declaration.
 (cl-defstruct (jai-ts-mode-index--base (:constructor jai-ts-mode-index--make-base))
-  imports public sources aliases expires versions names imported modules)
+  imports public sources aliases expires versions names imported modules buckets)
 (cl-defstruct (jai-ts-mode-index--view (:constructor jai-ts-mode-index--make-view))
   base overlay)
 
@@ -1637,6 +1637,90 @@ Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
                (or (gethash name (jai-ts-mode-index--base-public base))
                    (gethash name (jai-ts-mode-index--base-imports base)))))))
 
+(defsubst jai-ts-mode-index--bucket-key (char)
+  "Map CHAR to a case-insensitive bucket index in 0..128."
+  (cond ((and (>= char ?A) (<= char ?Z)) (+ char 32))
+        ((< char 128) char)
+        (t 128)))
+
+(defun jai-ts-mode-index--base-buckets-ensure (base)
+  "Lazily partition BASE's unique visible names by lowercase first character."
+  (or (jai-ts-mode-index--base-buckets base)
+      (let ((buckets (make-vector 129 nil))
+            (imports (jai-ts-mode-index--base-imports base))
+            (public (jai-ts-mode-index--base-public base)))
+        (maphash (lambda (name _)
+                   (when (> (length name) 0)
+                     (let ((idx (jai-ts-mode-index--bucket-key (aref name 0))))
+                       (push name (aref buckets idx)))))
+                 imports)
+        (maphash (lambda (name _)
+                   (when (and (> (length name) 0) (not (gethash name imports)))
+                     (let ((idx (jai-ts-mode-index--bucket-key (aref name 0))))
+                       (push name (aref buckets idx)))))
+                 public)
+        (setf (jai-ts-mode-index--base-buckets base) buckets))))
+
+(defun jai-ts-mode-index--bucket-names (view first-char locals)
+  "Return unique visible names in VIEW plus LOCALS matching FIRST-CHAR."
+  (let* ((base (jai-ts-mode-index--view-base view))
+         (buckets (jai-ts-mode-index--base-buckets-ensure base))
+         (imports (jai-ts-mode-index--base-imports base))
+         (public (jai-ts-mode-index--base-public base))
+         (overlay (jai-ts-mode-index--view-overlay view))
+         (key (jai-ts-mode-index--bucket-key first-char))
+         (names (aref buckets key))
+         removed)
+    (when (> (hash-table-count overlay) 0)
+      (maphash (lambda (name values)
+                 (when (and (> (length name) 0)
+                            (= (jai-ts-mode-index--bucket-key (aref name 0)) key))
+                   (cond ((not values) (setq removed t))
+                         ((not (or (gethash name imports) (gethash name public)))
+                          (push name names)))))
+               overlay)
+      (when removed
+        (setq names (cl-remove-if-not (lambda (n) (gethash n overlay t)) names))))
+    (dolist (local locals)
+      (let ((name (car local)))
+        (when (and (> (length name) 0)
+                   (= (jai-ts-mode-index--bucket-key (aref name 0)) key)
+                   (not (jai-ts-mode-index-get name view)))
+          (push name names))))
+    names))
+
+(defun jai-ts-mode-index-completion-table (view locals)
+  "Return a completion table for VIEW and LOCALS, or nil if no names exist."
+  (if (hash-table-p view)
+      (let ((names (hash-table-keys view)))
+        (dolist (local locals)
+          (unless (gethash (car local) view) (push (car local) names)))
+        names)
+    (let* ((base (jai-ts-mode-index--view-base view))
+           (has-any (or locals
+                        (> (hash-table-count (jai-ts-mode-index--base-imports base)) 0)
+                        (> (hash-table-count (jai-ts-mode-index--base-public base)) 0)
+                        (> (hash-table-count (jai-ts-mode-index--view-overlay view)) 0))))
+      (when has-any
+        ;; Verify overlay did not remove every name when base has only removed names.
+        (if (or locals
+                (> (+ (hash-table-count (jai-ts-mode-index--base-imports base))
+                      (hash-table-count (jai-ts-mode-index--base-public base)))
+                   (hash-table-count (jai-ts-mode-index--view-overlay view)))
+                (jai-ts-mode-index-names view))
+            (lambda (string pred action)
+              (if (or (eq action 'metadata) (eq (car-safe action) 'boundaries))
+                  nil
+                (let ((candidates
+                       (if (zerop (length string))
+                           (let ((all (jai-ts-mode-index-names view)))
+                             (dolist (local locals)
+                               (unless (jai-ts-mode-index-get (car local) view)
+                                 (push (car local) all)))
+                             all)
+                         (jai-ts-mode-index--bucket-names view (aref string 0) locals))))
+                  (complete-with-action action candidates string pred)))))))))
+
 (defun jai-ts-mode-index-names (view)
   "Return unique visible names.  Treat the returned list as read-only."
   (if (hash-table-p view) (hash-table-keys view)
@@ -1763,7 +1847,8 @@ Pending input interrupts the traversal.  Completed file scans remain cached."
   (jai-ts-mode-cache-forget)
   (setq jai-ts-mode-index--current nil
         jai-ts-mode-index--locations nil jai-ts-mode-index--fingerprint nil
-        jai-ts-mode-index--body nil))
+        jai-ts-mode-index--body nil
+        jai-ts-mode--bindings-cache nil))
 
 (provide 'jai-ts-mode-index)
 ;;; jai-ts-mode-index.el ends here

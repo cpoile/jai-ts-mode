@@ -79,6 +79,10 @@
                   (dolist (source (jai-ts-mode-index--base-sources base))
                     (puthash (cdr source) t sources))
                   (cl-incf tables (* 16 (length (jai-ts-mode-index--base-names base))))
+                  (when-let* ((buckets (jai-ts-mode-index--base-buckets base)))
+                    (cl-incf tables (+ 16 (* 8 (length buckets))))
+                    (cl-loop for bucket across buckets
+                             do (cl-incf tables (* 16 (length bucket)))))
                   (when-let* ((mods (jai-ts-mode-index--base-modules base)))
                     (cl-incf tables (+ 64 (* 32 (hash-table-size mods)))))
                   (cl-incf tables (jai-ts-mode-stats--table-size (jai-ts-mode-index--base-public base)))

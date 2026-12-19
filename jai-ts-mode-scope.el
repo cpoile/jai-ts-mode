@@ -25,12 +25,21 @@
 
 (defun jai-ts-mode--procedure (node)
   "Return the nearest enclosing procedure boundary for NODE."
-  (treesit-parent-until node (rx bos (or "procedure_declaration" "procedure_literal") eos)))
+  (let ((p (and node (treesit-node-parent node))))
+    (while (and p (let ((k (treesit-node-type p)))
+                    (not (or (equal k "procedure_declaration")
+                             (equal k "procedure_literal")))))
+      (setq p (treesit-node-parent p)))
+    p))
 
 (defun jai-ts-mode--runtime-owner (node)
-  (treesit-parent-until node (rx bos (or "procedure_declaration" "procedure_literal"
-                                         "struct_declaration" "enum_declaration"
-                                         "struct_type" "enum_type") eos)))
+  (let ((p (and node (treesit-node-parent node))))
+    (while (and p (not (member (treesit-node-type p)
+                               '("procedure_declaration" "procedure_literal"
+                                 "struct_declaration" "enum_declaration"
+                                 "struct_type" "enum_type"))))
+      (setq p (treesit-node-parent p)))
+    p))
 
 (defun jai-ts-mode--binding-root (node)
   "Return the outermost procedure around NODE, including nested helpers."
@@ -39,15 +48,21 @@
       (setq root parent))
     root))
 
-(defun jai-ts-mode--binding (id)
+(defun jai-ts-mode--binding (id &optional trusted root)
   "Return (NAME ID START END OWNER) for a lexical declaration.
-An absent OWNER means the name is also visible to nested procedures."
-  (when (jai-ts-mode-declaration-name-p id)
+An absent OWNER means the name is also visible to nested procedures.
+When TRUSTED is non-nil, ID is already known to be a declaration name.
+When ROOT is non-nil, use it to avoid parent walks on direct body locals."
+  (when (or trusted (jai-ts-mode-declaration-name-p id))
     (let* ((decl (treesit-node-parent id))
            (parent (treesit-node-parent decl))
            (kind (treesit-node-type decl))
            (name (treesit-node-text id t))
-           (owner (jai-ts-mode--procedure decl))
+           (owner (if (and root parent
+                           (equal (treesit-node-type parent) "block")
+                           (treesit-node-eq (treesit-node-parent parent) root))
+                      root
+                    (jai-ts-mode--procedure decl)))
            scope start)
       (pcase kind
         ((or "variable_declaration" "const_declaration" "procedure_declaration"
@@ -91,21 +106,29 @@ An absent OWNER means the name is also visible to nested procedures."
 (defvar jai-ts-mode--loops-query
   (treesit-query-compile 'jai '((for_statement) @loop)))
 
-(defun jai-ts-mode--bindings (root &optional name)
-  "Collect lexical bindings in ROOT, optionally restricted to NAME.
-Inner scopes take precedence.  Implicit iterators mask outer variables."
+(defvar-local jai-ts-mode--bindings-cache nil
+  "Cached (TICK ROOT . BINDINGS) for the last queried outermost procedure.")
+
+(defun jai-ts-mode--bindings-compute (root &optional name)
+  "Compute lexical bindings in ROOT, optionally restricted to NAME."
   (let (bindings)
     (dolist (id (treesit-query-capture
                  root jai-ts-mode--declarations-query nil nil t))
       (when-let* (((or (not name) (equal name (treesit-node-text id t))))
-                  (binding (jai-ts-mode--binding id)))
+                  (binding (jai-ts-mode--binding id t root)))
         (push binding bindings)))
     (when (member name '(nil "it" "it_index"))
       (dolist (loop (treesit-query-capture root jai-ts-mode--loops-query nil nil t))
         (when-let* ((body (treesit-node-child-by-field-name loop "body")))
           (let* ((iterator (treesit-node-child-by-field-name loop "iterator"))
-                 (binding (seq-find (lambda (n) (equal (treesit-node-type n) "iterator_binding"))
-                                    (treesit-node-children loop t)))
+                 (binding (let ((count (treesit-node-child-count loop t))
+                                (i 0) found)
+                            (while (and (< i count) (not found))
+                              (let ((child (treesit-node-child loop i t)))
+                                (if (equal (treesit-node-type child) "iterator_binding")
+                                    (setq found child)
+                                  (setq i (1+ i)))))
+                            found))
                  (count (if binding (length (treesit-query-capture binding jai-ts-mode--identifiers-query)) 0)))
             (dolist (implicit (append (when (zerop count) '("it"))
                                       (when (and (< count 2)
@@ -114,6 +137,30 @@ Inner scopes take precedence.  Implicit iterators mask outer variables."
               (push (list implicit nil (treesit-node-start body) (treesit-node-end body)
                           (jai-ts-mode--procedure loop)) bindings))))))
     (cl-stable-sort bindings #'> :key (lambda (b) (nth 2 b)))))
+
+(defun jai-ts-mode--bindings (root &optional name)
+  "Collect lexical bindings in ROOT, optionally restricted to NAME.
+Inner scopes take precedence.  Implicit iterators mask outer variables."
+  (let* ((tick (buffer-chars-modified-tick))
+         (hit (and jai-ts-mode--bindings-cache
+                   (equal tick (car jai-ts-mode--bindings-cache))
+                   (let ((cached-root (cadr jai-ts-mode--bindings-cache)))
+                     (and (not (treesit-node-check cached-root 'outdated))
+                          (treesit-node-eq cached-root root))))))
+    (cond
+     (hit
+      (let ((bindings (cddr jai-ts-mode--bindings-cache)))
+        (if (not name) bindings
+          (cl-loop for b in bindings when (equal name (car b)) collect b))))
+     ((not name)
+      (let ((bindings (jai-ts-mode--bindings-compute root nil)))
+        (setq jai-ts-mode--bindings-cache (cons tick (cons root bindings)))
+        bindings))
+     (t
+      (when (and jai-ts-mode--bindings-cache
+                 (not (equal tick (car jai-ts-mode--bindings-cache))))
+        (setq jai-ts-mode--bindings-cache nil))
+      (jai-ts-mode--bindings-compute root name)))))
 
 (defun jai-ts-mode--visible-binding-p (binding pos owner)
   (and (<= (nth 2 binding) pos) (< pos (nth 3 binding))

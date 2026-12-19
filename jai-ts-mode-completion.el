@@ -76,12 +76,10 @@
          (member (eq (char-before start) ?.))
          (table (if member (jai-ts-mode-types-at-dot (1- start) locals)
                   (jai-ts-mode-index-view)))
-         (names (when table (jai-ts-mode-index-names table))))
-    (unless member
-      (dolist (local locals)
-        (unless (jai-ts-mode-index-get (car local) table) (push (car local) names))))
-    (when names
-      (list start end names :exclusive 'no
+         (candidates (when table
+                       (jai-ts-mode-index-completion-table table (unless member locals)))))
+    (when candidates
+      (list start end candidates :exclusive 'no
             :company-doc-buffer
             (jai-ts-mode-doc-provider table (unless member locals))
             :annotation-function
