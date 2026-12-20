@@ -59,14 +59,22 @@ Never enter methods, nested aggregates or expressions in conditions."
           (setq matches (nreverse matches))
           (if memo (puthash key matches memo) matches))))))
 
-(defun jai-ts-mode-types--read-members (entry)
-  "Read direct members, including the constants declared as struct parameters."
+(defun jai-ts-mode-types--read-members (entry &optional inline-enum)
+  "Read ENTRY's members, including struct parameters.
+For INLINE-ENUM read the annotation on a value declaration."
   (save-restriction
     (widen)
     (let* ((id (treesit-node-at (jai-ts-mode-index-position entry) 'jai))
            (decl (treesit-node-parent id))
-           (block (jai-ts-mode-index-child decl "block"))
-           (scope (if (equal (treesit-node-type decl) "enum_declaration")
+           ;; An inline enum can be the direct type or a child of `types'.
+           ;; Never descend into pointer, array or procedure types.
+           (owner (if (not inline-enum) decl
+                    (let ((type (treesit-node-child-by-field-name decl "type")))
+                      (pcase (treesit-node-type type)
+                        ("enum_type" type)
+                        ("types" (jai-ts-mode-index-child type "enum_type"))))))
+           (block (jai-ts-mode-index-child owner "block"))
+           (scope (if (or inline-enum (equal (treesit-node-type decl) "enum_declaration"))
                       'enum-member 'member))
            fields)
       (when (and block (= (treesit-node-start id) (jai-ts-mode-index-position entry))
@@ -94,7 +102,7 @@ Never enter methods, nested aggregates or expressions in conditions."
                       fields)))))
         ;; An unspecialized parameter such as table: *Table still has a
         ;; definition for table.Key_Type, even when its value is unknown.
-        (when-let* ((params (jai-ts-mode-index-child decl "named_parameters")))
+        (when-let* ((params (jai-ts-mode-index-child owner "named_parameters")))
           (dolist (param (treesit-node-children params t))
             (when-let* (((equal (treesit-node-type param) "parameter"))
                         (name (treesit-node-child-by-field-name param "name")))
@@ -102,14 +110,22 @@ Never enter methods, nested aggregates or expressions in conditions."
                     fields))))
         (setf (jai-ts-mode-entry-members entry) (nreverse fields))))))
 
-(defun jai-ts-mode-types--members (entry)
-  "Lazily materialize fields only for the requested aggregate."
-  (when (member (jai-ts-mode-entry-kind entry) '("struct_declaration" "enum_declaration"))
+(defun jai-ts-mode-types--members (entry &optional inline-enum)
+  "Lazily materialize fields of an aggregate or INLINE-ENUM annotation."
+  (when (or inline-enum (member (jai-ts-mode-entry-kind entry) '("struct_declaration" "enum_declaration")))
     (if (eq :unknown (jai-ts-mode-entry-members entry))
         (jai-ts-mode-index--read-source
-         entry (lambda () (jai-ts-mode-types--read-members entry)))
+         entry (lambda () (jai-ts-mode-types--read-members entry inline-enum)))
       (when (jai-ts-mode-index--entry-current-p entry)
         (jai-ts-mode-entry-members entry)))))
+
+(defun jai-ts-mode-types-inline-enum (entry)
+  "Return members of ENTRY's anonymous enum, preserving source positions."
+  (let ((type (jai-ts-mode-entry-type entry)) (case-fold-search nil))
+    (when (and type (string-match-p (rx bos "enum" (? "_flags") symbol-end) type)
+               (member (jai-ts-mode-entry-kind entry)
+                       '("variable_declaration" "const_declaration" "parameter" "named_return")))
+      (jai-ts-mode-types--members entry t))))
 
 (defun jai-ts-mode-local-overloads (scope name &optional aggregate)
   "Collect declarations of NAME in SCOPE, including AGGREGATE alternatives."

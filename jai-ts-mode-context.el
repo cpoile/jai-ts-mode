@@ -25,29 +25,55 @@
   (when (and type (not (string-prefix-p "*" type)))
     (jai-ts-mode-types--resolve type namespace locals 0 nil node)))
 
+(defun jai-ts-mode-context--enum-value (entry origin)
+  "Infer an enum type from an initializer such as flavor := Fruit.APPLE.
+Read the initializer at its declaration, retaining no foreign syntax nodes."
+  (when-let* (((member (jai-ts-mode-entry-kind entry) '("variable_declaration" "const_declaration")))
+              (pair (jai-ts-mode-index--read-source
+                     entry
+                     (lambda ()
+                       (let* ((id (treesit-node-at (jai-ts-mode-index-position entry) 'jai))
+                              (decl (treesit-node-parent id))
+                              (value (jai-ts-mode-index--initializer decl id)))
+                         (when (and (not (treesit-node-child-by-field-name decl "type"))
+                                    (equal (treesit-node-type value) "member_expression"))
+                           (cons (treesit-node-text (treesit-node-child-by-field-name value "object") t)
+                                 (jai-ts-mode--identifier (treesit-node-child-by-field-name value "member"))))))))
+              (base (jai-ts-mode-context--type (car pair) (jai-ts-mode-types--locals entry)
+                                               origin (jai-ts-mode-types--local-node entry)))
+              ((seq-some (lambda (e) (and (eq (jai-ts-mode-entry-scope e) 'enum-member)
+                                          (equal (jai-ts-mode-entry-name e) (cdr pair))))
+                         (car base))))
+    base))
+
+(defun jai-ts-mode-context--selected (selected)
+  "Resolve a unique SELECTED field or variable in its declaration scope."
+  (when-let* (((length= (car selected) 1))
+              (entry (jai-ts-mode-index-hydrate (caar selected))))
+    (let ((origin (jai-ts-mode-types--origin entry (cdr selected))))
+      (or (when-let* ((members (jai-ts-mode-types-inline-enum entry))) (cons members origin))
+          (jai-ts-mode-context--type (jai-ts-mode-types--declared-type entry)
+                                     (jai-ts-mode-types--locals entry)
+                                     origin (jai-ts-mode-types--local-node entry))
+          (jai-ts-mode-context--enum-value entry origin)))))
+
 (defun jai-ts-mode-context--operand (lhs locals)
   "Prefer the declared type of LHS to its implicitly dereferenced members."
-  (let* ((jai-ts-mode-types--views (or jai-ts-mode-types--views
-                                      (make-hash-table :test #'equal)))
-         (member (treesit-node-child-by-field-name lhs "member"))
+  (let* ((jai-ts-mode-types--views (or jai-ts-mode-types--views (make-hash-table :test #'equal)))
+         (base (and (equal (treesit-node-type lhs) "member_expression")
+                    (jai-ts-mode-types--expression
+                     (treesit-node-child-by-field-name lhs "object") locals 0 0)))
          (selected
           (cond
-           (member
-            (let ((name (jai-ts-mode--identifier member))
-                  (base (jai-ts-mode-types--expression
-                         (treesit-node-child-by-field-name lhs "object") locals 0 0)))
-              (cons (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) (car base))
-                    (cdr base))))
+           (base (jai-ts-mode-types--select-member lhs base))
            ((equal (treesit-node-type lhs) "identifier")
-            (jai-ts-mode-types--select (jai-ts-mode--identifier lhs) lhs locals))))
-         (entries (car selected)))
-    (if-let* (((length= entries 1))
-              (entry (jai-ts-mode-index-hydrate (car entries)))
-              (type (jai-ts-mode-entry-type entry)))
-        (jai-ts-mode-context--type type (jai-ts-mode-types--locals entry)
-                                   (jai-ts-mode-types--origin entry (cdr selected))
-                                   (jai-ts-mode-types--local-node entry))
-      (jai-ts-mode-types--expression lhs locals 0 0))))
+            (jai-ts-mode-types--select (jai-ts-mode--identifier lhs) lhs locals)))))
+    (cond ((and (caar selected) (eq (jai-ts-mode-entry-scope (caar selected)) 'enum-member)) base)
+          ((and (length= (car selected) 1)
+                (jai-ts-mode-types--declared-type (caar selected)))
+           (jai-ts-mode-context--selected selected))
+          (t (or (jai-ts-mode-context--selected selected)
+                 (jai-ts-mode-types--expression lhs locals 0 0))))))
 
 (defun jai-ts-mode-context--signature (expr)
   "Find the signature enclosing EXPR, even in an unfinished procedure."
@@ -75,14 +101,77 @@
                             (treesit-node-child-by-field-name type "type") type) t)
      (jai-ts-mode-visible-locals result (treesit-node-start result)) nil result)))
 
+(declare-function jai-ts-mode-targets-call "jai-ts-mode-targets" (call locals &optional partial shared))
+
+(defun jai-ts-mode-context--argument (expr args locals)
+  "Resolve the type expected at EXPR in ARGS if all signatures agree."
+  (require 'jai-ts-mode-targets)
+  (let* ((call (treesit-node-parent args))
+         (entries (jai-ts-mode-targets-call call locals (treesit-node-check call 'has-error)))
+         (actuals (and entries (jai-ts-mode-call--arguments call expr)))
+         (view (and actuals (jai-ts-mode-types--call-view call locals)))
+         answers)
+    (catch 'unknown
+      (dolist (entry entries)
+        (unless (and (not (jai-ts-mode-index-branch entry))
+                     (not (eq (jai-ts-mode-entry-scope entry) 'member))
+                     (member (jai-ts-mode-entry-kind entry)
+                             '("procedure_declaration" "struct_declaration" "parameter" "variable_declaration")))
+          (throw 'unknown nil))
+        (let* ((params (jai-ts-mode-entry-parameters entry))
+               (pairs (jai-ts-mode-call--match params actuals))
+               (param (unless (eq pairs :invalid)
+                        (car (cl-find expr pairs :key #'cdr :test #'treesit-node-eq))))
+               (type (nth 3 param))
+               (head (and type (car (nth 1 (jai-ts-mode-types--type-head type nil)))))
+               (file (jai-ts-mode-entry-file entry))
+               (root (jai-ts-mode-index-module-of entry view))
+               (origin (when (or root (not (equal file buffer-file-name))) (list 'inside root file))))
+          (unless (and head (not (nth 2 param)) (not (assoc head params))
+                       (not (jai-ts-mode-call--binding params head)))
+            (throw 'unknown nil))
+          (push (jai-ts-mode-context--type type (jai-ts-mode-types--locals entry)
+                                            origin (jai-ts-mode-types--local-node entry)) answers)))
+      (jai-ts-mode-types--consensus (delete-dups answers)))))
+
+(defun jai-ts-mode-context--field (field locals)
+  "Resolve the declared type of a named initializer FIELD."
+  (let* ((literal (treesit-node-parent field))
+         (base (if (treesit-node-child-by-field-name literal "type")
+                   (jai-ts-mode-types--expression literal locals 0 0)
+                 (jai-ts-mode-context-expected literal locals)))
+         (name (jai-ts-mode--identifier (treesit-node-child-by-field-name field "name"))))
+    (jai-ts-mode-context--selected
+     (cons (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) (car base))
+           (or (jai-ts-mode-types--nested-scope base) (cdr base))))))
+
 (defun jai-ts-mode-context-expected (expr locals)
   "Resolve the expected (MEMBERS . NAMESPACE) at EXPR in LOCALS.
 A bare dot before a missing semicolon can be a direct child of ERROR.
 Use the same neighboring syntax tokens as for a completed literal."
-  (let* ((owner (treesit-node-type (treesit-node-parent expr)))
+  (let* ((parent (treesit-node-parent expr))
+         (owner (treesit-node-type parent))
          (op (jai-ts-mode-context--previous expr))
          (lhs (and op (jai-ts-mode-context--previous op))))
     (cond
+     ((member owner '("array_literal" "cast_expression" "parameter"))
+      (let ((type (treesit-node-child-by-field-name parent "type")))
+        (jai-ts-mode-context--type (treesit-node-text type t) locals nil type)))
+     ((equal owner "switch_case")
+      (let ((branch (treesit-node-parent parent)))
+        (when (member (treesit-node-type branch) '("if_case_statement" "static_if_case_statement"))
+          (jai-ts-mode-context--operand (treesit-node-child-by-field-name branch "condition") locals))))
+     ((equal owner "assignment_parameters")
+      (jai-ts-mode-context--argument expr parent locals))
+     ((equal owner "field_initializer")
+      (let ((container (treesit-node-parent parent)))
+        (pcase (treesit-node-type container)
+          ("assignment_parameters" (jai-ts-mode-context--argument expr container locals))
+          ("struct_literal" (jai-ts-mode-context--field parent locals)))))
+     ((and (equal owner "binary_expression")
+           (equal (treesit-node-field-name expr) "left")
+           (member (treesit-node-text (treesit-node-child-by-field-name parent "operator") t) '("==" "!=")))
+      (jai-ts-mode-context--operand (treesit-node-child-by-field-name parent "right") locals))
      ((and (member owner '("variable_declaration" "const_declaration" "ERROR"))
            (member (treesit-node-type op) '("=" ":"))
            (equal (treesit-node-type lhs) "types"))
@@ -99,11 +188,11 @@ Use the same neighboring syntax tokens as for a completed literal."
            (equal (treesit-node-type op) "return"))
       (jai-ts-mode-context--return expr)))))
 
-(defun jai-ts-mode-context--outer (expr)
-  "Find the expression that provides the type for an enum literal.
+(defun jai-ts-mode-context--members (expr locals)
+  "Return enum entries expected at EXPR in LOCALS, or nil when uncertain.
 Bitwise operations on flags and transparent wrappers keep the enum type.
 Never propagate the result of a comparison into its operands."
-  (let ((parent (treesit-node-parent expr)))
+  (let ((parent (treesit-node-parent expr)) peers)
     (while (pcase (treesit-node-type parent)
              ("parenthesized_expression" t)
              ("ifx_expression" (member (treesit-node-field-name expr) '("consequence" "alternative")))
@@ -113,16 +202,18 @@ Never propagate the result of a comparison into its operands."
              ("binary_expression"
               (member (treesit-node-text (treesit-node-child-by-field-name parent "operator") t)
                       '("|" "&" "^" "~"))))
+      (when (equal (treesit-node-type parent) "binary_expression")
+        (push (treesit-node-child-by-field-name
+               parent (if (equal (treesit-node-field-name expr) "left") "right" "left"))
+              peers))
       (setq expr parent parent (treesit-node-parent expr)))
-    expr))
-
-(defun jai-ts-mode-context--members (expr locals)
-  "Return enum entries expected at EXPR, or nil when uncertain."
-  (let ((resolved (jai-ts-mode-context-expected (jai-ts-mode-context--outer expr) locals)))
-    ;; A struct may promote enum members via 'using'; it is still a struct.
-    (when (seq-every-p (lambda (e) (eq (jai-ts-mode-entry-scope e) 'enum-member))
-                       (car resolved))
-      (car resolved))))
+    (let ((resolved (or (jai-ts-mode-context-expected expr locals)
+                        (seq-some (lambda (peer) (jai-ts-mode-context--operand peer locals))
+                                  peers))))
+      ;; A struct may promote enum members via 'using'; it is still a struct.
+      (when (seq-every-p (lambda (e) (eq (jai-ts-mode-entry-scope e) 'enum-member))
+                         (car resolved))
+        (car resolved)))))
 
 (defun jai-ts-mode-context-targets (name node)
   "Return enum declarations of contextual NAME at NODE."

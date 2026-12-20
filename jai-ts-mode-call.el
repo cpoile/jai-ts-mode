@@ -3,15 +3,17 @@
 ;;; Code:
 (require 'jai-ts-mode-index)
 
-(defun jai-ts-mode-call--arguments (call)
-  "Read (NAME . EXPRESSION) pairs from CALL, ignoring comments."
+(defun jai-ts-mode-call--arguments (call &optional placeholder)
+  "Read (NAME . EXPRESSION) pairs from CALL, ignoring comments.
+Include PLACEHOLDER when completing an incomplete positional argument."
   (if (equal (treesit-node-type call) "index_expression")
       (list (cons nil (treesit-node-child-by-field-name call "object"))
             (cons nil (treesit-node-child-by-field-name call "index")))
     (when-let* ((args (jai-ts-mode-index-child call "assignment_parameters")))
       (cl-loop for arg in (treesit-node-children args)
                until (equal (treesit-node-type arg) ",,")
-               when (and (treesit-node-check arg 'named) (not (treesit-node-check arg 'extra)))
+               when (or (and (treesit-node-check arg 'named) (not (treesit-node-check arg 'extra)))
+                        (and placeholder (treesit-node-eq arg placeholder)))
                collect (if (equal (treesit-node-type arg) "field_initializer")
                            (cons (jai-ts-mode--identifier (treesit-node-child-by-field-name arg "name"))
                                  (treesit-node-child-by-field-name arg "value"))

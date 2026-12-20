@@ -1,7 +1,7 @@
 ;;; jai-ts-mode-context-test.el --- Context-dependent enum literals -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: MIT
 (require 'jai-ts-mode-completion-test)
-(require 'jai-ts-mode-xref)
+(require 'jai-ts-mode-targets-test)
 
 (ert-deftest jai-ts-mode-context-enum-completion ()
   (dolist (source '("a: Color : .Red; a == .|;" "v: Color = .|" "v: Color : .|;" "c = .|" "c = .|;"
@@ -64,6 +64,60 @@ f :: (Red: int, o: Other) -> Color {
       (let ((refs (xref-backend-references 'jai-ts-mode "Red")))
         (should (equal '(5 6 9)
                        (mapcar (lambda (r) (xref-file-location-line (xref-item-location r))) refs)))))))
+
+(ert-deftest jai-ts-mode-context-enum-argument-and-container ()
+  "Keep the same expectation for a bare dot, a prefix, or a complete name."
+  (dolist (source '("send(1, .|);" "send(1, .R|);" "send(1, color = .|);"
+                    "if c == { case .|; }" "if .R| == c {}"
+                    "x := Color.[.R|];" "x := cast(Color) .R|;"
+                    "x := S.{ color = .R| };" "x: S = .{ color = .R| };"
+                    "if c & .R| {}" "x := Color.Red & .R|;"
+                    "x :: Color.Red; if x == .R| {}"))
+    (with-temp-buffer
+      (insert "Color :: enum_flags { Red; } S :: struct { color: Color; }
+send :: (n: int, color: Color) {} f :: (c: Color) { " source " }")
+      (delay-mode-hooks (jai-ts-mode))
+      (ert-info (source) (should (equal (jai-ts-mode-test-candidates) '("Red")))))))
+
+(ert-deftest jai-ts-mode-context-enum-no-cross-signature-guesses ()
+  (dolist (source '("send(.R|);" "draw(Other, .R|);" "set(o, .R|);" "obj.choose(.R|);"
+                    "if c == { case .Red; .R|; }" "ptr(.R|);" "bad(unknown = .R|);"))
+    (with-temp-buffer
+      (insert "Color :: enum { Red; } Other :: enum { Rose; }
+Thing :: struct { Nested :: enum { Red; } }
+send :: (x: Color) {} send :: (x: Other) {}
+draw :: ($Thing: Type, x: Thing.Nested) {} set :: (Thing: Other, x: Thing.Nested) {}
+S :: struct { #if true { choose :: (x: Color) {} } Color :: enum { Rose; } }
+ptr :: (x: *Color) {} bad :: (x: Color) {}
+f :: (c: Color, o: Other, obj: S) { " source " }")
+      (delay-mode-hooks (jai-ts-mode))
+      (ert-info (source) (should-not (jai-ts-mode-test-candidates))))))
+
+(ert-deftest jai-ts-mode-context-enum-source-scope ()
+  "Use the defining file for parameter and inferred field types."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"Colors\";
+Color :: enum { Red; }
+f :: (s: M.S) {
+    M.send(.Red);
+    M.send(color = .Red);
+    if s.color == { case .Red; }
+    if s.color == .Red {}
+}")
+        ("modules/Colors.jai" . "Color :: enum { Red; }
+S :: struct { color := Color.Red; }
+send :: (color: Color = .Red) {}"))
+    (let ((jai-ts-mode-reference-scope 'application))
+      (goto-char 1)
+      (dotimes (_ 4)
+        (search-forward ".Red")
+        (should (equal (jai-ts-mode-test-targets "Red") '(("Colors.jai" 1 16)))))
+      (should (equal (jai-ts-mode-test-targets "Red" t)
+                     '(("app.jai" 4 12) ("app.jai" 5 20) ("app.jai" 6 26) ("app.jai" 7 19))))
+      (with-current-buffer (find-file-noselect (expand-file-name "modules/Colors.jai" root))
+        (goto-char (point-max))
+        (search-backward "Red")
+        (should (equal (jai-ts-mode-test-targets "Red") '(("Colors.jai" 1 16))))))))
 
 (provide 'jai-ts-mode-context-test)
 ;;; jai-ts-mode-context-test.el ends here
