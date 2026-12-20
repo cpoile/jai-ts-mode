@@ -89,6 +89,9 @@ SHARED is a common table for unqualified names in a reference search."
   (cond
    ((and node (jai-ts-mode-targets-label-p node)) (jai-ts-mode-targets--label name node))
    ((and node (jai-ts-mode-context-literal-p node)) (jai-ts-mode-context-targets name node))
+   ((and node (equal (treesit-node-field-name node) "name")
+         (equal (treesit-node-type (treesit-node-parent node)) "parameter"))
+    (list (jai-ts-mode-index--entry (treesit-node-parent node) node buffer-file-name 'local)))
    (t
     (let* ((member (and node (equal (treesit-node-field-name node) "member")))
            (fn (if member (treesit-node-parent node) node))

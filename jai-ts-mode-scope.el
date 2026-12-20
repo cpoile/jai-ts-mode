@@ -81,6 +81,10 @@ When ROOT is non-nil, use it to avoid parent walks on direct body locals."
              (setq owner nil))))
         ("iterator_binding"
          (setq scope (treesit-node-child-by-field-name parent "body")))
+        ((and "parameter"
+              (guard (equal (treesit-node-type (treesit-node-parent parent)) "struct_declaration")))
+         ;; A procedure-local struct can shadow an enclosing $T.
+         (setq scope (treesit-node-parent parent) owner nil))
         ((or "parameter" "named_return" "polymorphic_type")
          (when-let* ((signature (treesit-parent-until decl (rx bos "procedure" eos)))
                      ((treesit-node-eq (treesit-node-parent signature) owner)))

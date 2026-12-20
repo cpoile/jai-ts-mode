@@ -148,7 +148,9 @@ the following cases.
   =entry: Table(K, V).Entry=. Type defaults resolve in the declaring
   module and can refer to other parameters. Named arguments can appear
   out of order. Use =M-.= on a label like =N= in =Holder(N = 5)= to
-  visit the corresponding struct parameter.
+  visit the corresponding struct parameter. Struct parameters also appear
+  in member completion. For =table: *Table=, =M-.= on =table.Key_Type=
+  visits the parameter declaration even when its concrete type is unknown.
 - When all parameters have defaults, a variable declared as =h: Holder=
   uses those defaults. In a procedure signature, =h: Holder= accepts any
   specialization, so only fields with known types can be followed further.

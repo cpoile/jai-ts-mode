@@ -17,7 +17,8 @@ main :: () { "))
     (dolist (args '("K, V" "K, V, my_hash" "K, V, null, null, 32, false"))
       (let ((prefix (concat source "t: Table(" args "); ")))
         (ert-info (args)
-          (should (equal '("Entry" "count" "entries")
+          (should (equal '("Entry" "Key" "Value" "capacity" "compare" "count" "entries"
+                           "hash" "refill")
                          (jai-ts-mode-inference-test (concat prefix "t.| }"))))
           (should (equal '("key_field")
                          (jai-ts-mode-inference-test (concat prefix "t.entries[0].key.| }"))))
@@ -34,7 +35,7 @@ main :: () { "))
     (dolist (args '("4, Item" "size, Item, true"))
       (should (equal '("good") (jai-ts-mode-inference-test
                                 (concat source "s: Chunk(" args "); s.items[0].| }")))))
-    (should (equal '("count") (jai-ts-mode-inference-test (concat source "s: Size(); s.| }"))))
+    (should (equal '("N" "count") (jai-ts-mode-inference-test (concat source "s: Size(); s.| }"))))
     (should-not (jai-ts-mode-inference-test (concat source "s: Chunk(4); s.| }")))))
 
 (ert-deftest jai-ts-mode-generic-default-origins ()
@@ -152,7 +153,7 @@ main :: (any: Holder, ptr: *Holder, fixed: Holder(), outer: Outer) { local: Hold
         (should (equal '("key") (jai-ts-mode-inference-test
                                  (concat source name ".items[0].| }"))))))
     (dolist (name '("any" "ptr"))
-      (should (equal '("items") (jai-ts-mode-inference-test (concat source name ".| }"))))
+      (should (equal '("N" "T" "items") (jai-ts-mode-inference-test (concat source name ".| }"))))
       (should-not (jai-ts-mode-inference-test (concat source name ".items[0].| }"))))))
 
 (ert-deftest jai-ts-mode-generic-application-alias ()
@@ -182,11 +183,11 @@ Outer :: struct (T: Type = K) { using inner: Box(T); }
 main :: () { a: Outer; b: Outer(V); "))
     (should (equal '("key") (jai-ts-mode-inference-test (concat source "a.data[0].| }"))))
     (should (equal '("val") (jai-ts-mode-inference-test (concat source "b.data[0].| }")))))
-  (should (equal '("inner" "key") (jai-ts-mode-inference-test
+  (should (equal '("T" "inner" "key") (jai-ts-mode-inference-test
                                    "K :: struct { key: int; }
 Wrap :: struct (T: Type) { using inner: T; }
 main :: (w: Wrap(Wrap(K))) { w.| }")))
-  (should (equal '("next" "x") (jai-ts-mode-inference-test
+  (should (equal '("T" "next" "x") (jai-ts-mode-inference-test
                                 "Node :: struct (T: Type) { using next: *Node(T); x: T; }
 main :: (n: Node(int)) { n.| }"))))
 
@@ -230,7 +231,7 @@ main :: () { x: Outer.Part; "))
                  (lambda (&rest args) (cl-incf count) (apply expand args))))
         (let ((names (jai-ts-mode-inference-test (concat source "main :: (g: G10(int)) { g.| }"))))
           (if (equal (car pair) (cadr pair))
-              (progn (should (equal '("a" "b" "x" "y") names))
+              (progn (should (equal '("T" "a" "b" "x" "y") names))
                      (should (<= count 11)))
             (should (<= count 128))))))))
 

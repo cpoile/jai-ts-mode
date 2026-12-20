@@ -11,7 +11,7 @@ Pair :: struct (L: Type, R: Type) { first: L; second: R; }
 box :: (v: $T) -> Box(T) {}
 New :: ($T: Type) -> *T {}
 main :: (b: Box(V), n: Box(Box(V)), v: V) { "))
-    (should (equal '("next" "value" "values")
+    (should (equal '("T" "next" "value" "values")
                    (jai-ts-mode-inference-test (concat source "b.| }"))))
     (dolist (expr '("b.value" "b.next.next.value" "b.values[0]" "n.value.value"
                     "Box(V).value" "Box(V).{}.value" "New(Box(V)).value"

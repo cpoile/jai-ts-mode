@@ -5,7 +5,7 @@
 (require 'jai-ts-mode-call)
 
 (defun jai-ts-mode-types--read-members (entry)
-  "Read direct fields only.  Keep parser nodes out of the shared index."
+  "Read direct members, including the constants declared as struct parameters."
   (save-restriction
     (widen)
     (let* ((id (treesit-node-at (jai-ts-mode-index-position entry) 'jai))
@@ -30,6 +30,14 @@
                 (push (jai-ts-mode-index--entry field name (jai-ts-mode-entry-file entry)
                                                 scope nil filter)
                       fields)))))
+        ;; An unspecialized parameter such as table: *Table still has a
+        ;; definition for table.Key_Type, even when its value is unknown.
+        (when-let* ((params (jai-ts-mode-index-child decl "named_parameters")))
+          (dolist (param (treesit-node-children params t))
+            (when-let* (((equal (treesit-node-type param) "parameter"))
+                        (name (treesit-node-child-by-field-name param "name")))
+              (push (jai-ts-mode-index--entry param name (jai-ts-mode-entry-file entry) 'member)
+                    fields))))
         (setf (jai-ts-mode-entry-members entry) (nreverse fields))))))
 
 (defun jai-ts-mode-types--members (entry)
@@ -451,14 +459,33 @@ Bound the number of distinct branches even if every overload differs."
 
 (require 'jai-ts-mode-using)
 
+(defun jai-ts-mode-types--enclosing-parameter (name node)
+  "Resolve NAME in a struct header or nested body, respecting inner aliases."
+  (let ((owner node) inner id)
+    (while (and (not id)
+                (setq owner (treesit-parent-until owner (rx bos "struct_declaration" eos))))
+      (when-let* ((params (jai-ts-mode-index-child owner "named_parameters")))
+        (setq id (cl-loop for param in (treesit-node-children params t)
+                          for candidate = (treesit-node-child-by-field-name param "name")
+                          when (equal name (treesit-node-text candidate t)) return candidate)))
+      (unless id (push owner inner)))
+    (when id
+      ;; Check intervening blocks only after a parameter actually matched.
+      (or (cl-loop for struct in (nreverse inner)
+                   for block = (jai-ts-mode-index-child struct "block")
+                   when block thereis (jai-ts-mode-local-overloads block name))
+          (list (jai-ts-mode-index--entry (treesit-node-parent id) id buffer-file-name 'member))))))
+
 (defun jai-ts-mode-types--select (name node locals &optional shared)
   "Return (ENTRIES . NAMESPACE) for unqualified NAME at NODE.
-Lexical bindings precede promotions, then globals from SHARED or the index."
+Check locals, promotions and enclosing parameters before SHARED or the index."
   (if (assoc name locals)
       (list (jai-ts-mode-types--lookup name nil locals))
     (or (when-let* ((table (and node (jai-ts-mode-using-members node (treesit-node-start node)))))
           (gethash name table))
-        (list (jai-ts-mode-types--lookup name nil nil node shared)))))
+        (list (or (and node (not (jai-ts-mode-declaration-name-p node))
+                       (jai-ts-mode-types--enclosing-parameter name node))
+                  (jai-ts-mode-types--lookup name nil nil node shared))))))
 
 (defun jai-ts-mode-types--expression (node locals indices depth &optional slot)
   "Return (MEMBERS . NAMESPACE) for NODE, bounding initializer recursion."

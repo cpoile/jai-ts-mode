@@ -12,6 +12,63 @@
           (if refs (xref-backend-references 'jai-ts-mode word)
             (xref-backend-definitions 'jai-ts-mode word))))
 
+(ert-deftest jai-ts-mode-targets-struct-parameters ()
+  "A pointer to a bare struct still identifies its parameter declarations."
+  (jai-ts-mode-test-project
+      '(("main.jai" . "#load \"table.jai\";
+Key_Type :: int;
+table_find :: (table: *Table, key: table.Key_Type) -> (success: bool, table.Value_Type) {
+    dummy: table.Value_Type;
+    n := table.N;
+}
+other :: (table: Other) { k: table.Key_Type; }
+special :: (table: Table(Key_Type=string, Value_Type=int)) { k: table.Key_Type; }")
+        ("table.jai" . "Table :: struct (Key_Type: Type, Value_Type: Type, $N: int = 4,
+                 hash: (Key_Type) -> u32 = null) {
+    Entry :: struct { key: Key_Type; value: Value_Type; }
+}
+Other :: struct (Key_Type: Type) {}"))
+    (let ((jai-ts-mode-reference-scope 'application)
+          (uses '(("main.jai" 3 41) ("main.jai" 8 25) ("main.jai" 8 70)
+                  ("table.jai" 2 24) ("table.jai" 3 27))))
+      (goto-char 1)
+      (forward-line 2) (move-to-column 42)
+      (should (equal '(("table.jai" 1 17)) (jai-ts-mode-test-targets "Key_Type")))
+      (should (equal uses (jai-ts-mode-test-targets "Key_Type" t)))
+      (dotimes (_ 2)
+        (search-forward "table.Value_Type")
+        (should (equal '(("table.jai" 1 33)) (jai-ts-mode-test-targets "Value_Type"))))
+      (search-forward "table.N")
+      (should (equal '(("table.jai" 1 52)) (jai-ts-mode-test-targets "N")))
+      (search-forward "table.Key_Type")
+      (should (equal '(("table.jai" 5 17)) (jai-ts-mode-test-targets "Key_Type")))
+      (should-not (get-file-buffer (expand-file-name "table.jai")))
+      (with-current-buffer (find-file-noselect "table.jai")
+        (jai-ts-mode)
+        (goto-char 1) (search-forward "Key_Type")
+        (should (equal uses (jai-ts-mode-test-targets "Key_Type" t)))
+        (search-forward "key: Key_Type")
+        (should (equal '(("table.jai" 1 17)) (jai-ts-mode-test-targets "Key_Type")))))))
+
+(ert-deftest jai-ts-mode-targets-struct-parameter-shadowing ()
+  (jai-ts-mode-test-project
+      '(("main.jai" . "V :: struct { T: int; }
+S :: struct (T: Type, cb: (T: int) -> int) {
+    Inner :: struct { T :: string; x: T; }
+    f :: (using v: V) { z := T; }
+    y: T;
+}
+outer :: ($T: Type) {
+    Local :: struct (T: Type) { item: T; }
+    n: T;
+}"))
+    (goto-char 1)
+    (dolist (case '(("cb: (T" 2 27) ("x: T" 3 22) ("z := T" 1 14)
+                    ("y: T" 2 13) ("item: T" 8 21) ("n: T" 7 11)))
+      (search-forward (car case))
+      (ert-info ((car case))
+        (should (equal (list (cons "main.jai" (cdr case))) (jai-ts-mode-test-targets "T")))))))
+
 (ert-deftest jai-ts-mode-targets-label-round-trips ()
   (jai-ts-mode-test-project
       '(("main.jai" . "#load \"lib.jai\";\nmain :: (flag: bool) {\n pick(flag = flag);\n v := V.{flag = flag};\n v.flag;\n pick(flag = \"x\");\n}")
