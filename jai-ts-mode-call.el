@@ -123,10 +123,12 @@ Return :unresolved for a shadowing variable with no supported binding."
                             ((string-search "(" type) (cons param :struct))
                             (t :unresolved))))))
 
-(defun jai-ts-mode-call-generic (entry call result indices)
+(defun jai-ts-mode-call-generic (entry call result indices &optional pointers-only)
   "Map a polymorphic RESULT to (ARGUMENT . SUBSCRIPTS) at CALL.
 ARGUMENT is a type spelling for $T: Type, a struct pattern descriptor
 for Box($T), or an expression node for a directly inferred type.
+With POINTERS-ONLY, never count array subscripts as pointer indirections
+or assume the operand satisfies a restriction.
 Return nil for a concrete return (including an unconsumed array)
 and :unresolved for a variable that cannot yield members.  Never look
 up such a variable as a global."
@@ -140,6 +142,10 @@ up such a variable as a global."
       ;; when following .data, never by looking up a global named T.
       (unless (string-match-p "a" wrappers consumed)
         (or (and (consp binding)
+                 (not (and pointers-only
+                           (or (nth 6 (car binding))
+                               (and (integerp (cdr binding))
+                                    (string-search "[" (nth 3 (car binding)))))))
                  ;; Multiple binders require unification, in either order.
                  (not (and (cdr params)
                            (jai-ts-mode-call--binding (remq (car binding) params) (car pattern))))
