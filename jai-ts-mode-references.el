@@ -21,7 +21,51 @@ files reported by project.el.  Nil delegates non-local searches."
   (jai-ts-mode-references--coordinate (jai-ts-mode-entry-file entry) (jai-ts-mode-entry-pos entry)))
 
 (defvar jai-ts-mode-references--shared nil
-  "Name table shared by files without private declarations during a search.")
+  "A shared or one-name table, or :full to use normal resolution.")
+
+(defvar jai-ts-mode-references--aggregate nil
+  "An exported top-level type sought during this reference search.")
+
+(defun jai-ts-mode-references--aggregate (name targets graph)
+  "Find a single exported struct or enum declaration among TARGETS."
+  (when (length= targets 1)
+    (cl-loop for (file . entries) in graph
+             when (equal (caar targets) (jai-ts-mode-index--canonical file jai-ts-mode-index--directories))
+             return (seq-find
+                     (lambda (e)
+                       (and (equal (jai-ts-mode-entry-name e) name)
+                            (= (jai-ts-mode-entry-pos e) (cdar targets))
+                            (eq (jai-ts-mode-entry-scope e) 'export)
+                            (member (jai-ts-mode-entry-kind e) '("struct_declaration" "enum_declaration"))))
+                     entries))))
+
+(defun jai-ts-mode-references--direct (name target)
+  "Return a one-name view when the load graph proves visibility of TARGET.
+A file-private or application declaration shadows every open import.
+Otherwise an unfiltered direct import suffices for type membership.
+Let the ordinary resolver handle reexports and other uncertain cases."
+  (let (private shared imports)
+    (unless jai-ts-mode-index--graph
+      (setq jai-ts-mode-index--graph (jai-ts-mode-index--application)))
+    (pcase-dolist (`(,file . ,entries) jai-ts-mode-index--graph)
+      (dolist (e entries)
+        (let ((local (eq (jai-ts-mode-entry-scope e) 'file)))
+          (when (and (or (not local) (equal file buffer-file-name))
+                     (or local (not (eq (car (jai-ts-mode-entry-spec e)) 'load))))
+            (cond ((equal name (jai-ts-mode-entry-name e))
+                   (if local (push e private) (push e shared)))
+                  ((and (not (jai-ts-mode-entry-name e))
+                        (not (jai-ts-mode-entry-using e))
+                        (memq (car (jai-ts-mode-entry-spec e)) '(module dir file)))
+                   (push e imports)))))))
+    ;; A graph deduplicated by truename may include a symlink in place
+    ;; of this path.  Full resolution overlays the visiting spelling.
+    (when-let* (((assoc buffer-file-name jai-ts-mode-index--graph))
+                (found (or private shared
+                          (and (seq-some (lambda (e) (equal (jai-ts-mode-index-target e)
+                                                           (jai-ts-mode-entry-file target))) imports)
+                               (list target)))))
+      (jai-ts-mode-index--table (nreverse found)))))
 
 (defun jai-ts-mode-references--targets (name node)
   "Resolve the declaration or use at NODE to source coordinates."
@@ -35,8 +79,19 @@ files reported by project.el.  Nil delegates non-local searches."
               (jai-ts-mode-targets-local-procedures name node (cdr binding))))
      (binding
       (when (cdr binding) (list (jai-ts-mode-references--coordinate buffer-file-name (treesit-node-start (cdr binding))))))
-     (t (mapcar #'jai-ts-mode-references--identity
-                (jai-ts-mode-targets name node jai-ts-mode-references--shared))))))
+     (t
+      (let ((call (equal (treesit-node-field-name node) "function")))
+        (when (and jai-ts-mode-references--aggregate (not jai-ts-mode-references--shared)
+                   (not call) (not (equal (treesit-node-field-name node) "member"))
+                   (not (jai-ts-mode-targets-label-p node)))
+          (setq jai-ts-mode-references--shared
+                (or (jai-ts-mode-references--direct name jai-ts-mode-references--aggregate) :full)))
+        ;; A call may require overload filtering against other imports.
+        (mapcar #'jai-ts-mode-references--identity
+                (jai-ts-mode-targets
+                 name node (unless (or (eq jai-ts-mode-references--shared :full)
+                                       (and call jai-ts-mode-references--aggregate))
+                             jai-ts-mode-references--shared))))))))
 
 (defun jai-ts-mode-references--files (graph project)
   (let ((files (mapcar #'car graph)))
@@ -76,15 +131,14 @@ Keep only one search, and never retain a source buffer or parser.")
 (defun jai-ts-mode-references--candidate (name escaped)
   "Find a possible identifier, skipping substrings such as Table in Hash_Table."
   (goto-char (point-min))
-  (let ((case-fold-search nil))
-    (or (and escaped (save-excursion (search-forward "\\" nil t))
-             (re-search-forward escaped nil t) escaped)
-        (catch 'found
-          (while (search-forward name nil t)
-            (unless (or (looking-at-p "[a-zA-Z0-9_]")
-                        (let ((c (char-before (match-beginning 0))))
-                          (and c (or (= c ?_) (<= ?a c ?z) (<= ?A c ?Z)))))
-              (throw 'found t)))))))
+  (let* ((case-fold-search nil)
+         (pattern (and escaped (save-excursion (search-forward "\\" nil t)) escaped)))
+    (catch 'found
+      (while (if pattern (re-search-forward pattern nil t) (search-forward name nil t))
+        (unless (or (looking-at-p "[a-zA-Z0-9_]")
+                    (let ((c (char-before (match-beginning 0))))
+                      (and c (or (= c ?_) (<= ?a c ?z) (<= ?A c ?Z)))))
+          (throw 'found (or pattern t)))))))
 
 (defun jai-ts-mode-references--scan (file name targets graph shared escaped scratch misses)
   "Check FILE without running file-local variables, hooks or a language server."
@@ -151,6 +205,8 @@ Scan each spelling first, as relative imports can resolve differently."
                        (jai-ts-mode-index--directories (make-hash-table :test #'equal))
                        (targets (jai-ts-mode-references--targets name node)))
              (let* ((graph (jai-ts-mode-index--application))
+                    (jai-ts-mode-references--aggregate
+                     (jai-ts-mode-references--aggregate name targets graph))
                     (project (and (eq jai-ts-mode-reference-scope 'project) (project-current nil)))
                     (members (make-hash-table :test #'equal))
                     ;; Keep the literal fast path for ordinary names and
@@ -160,15 +216,21 @@ Scan each spelling first, as relative imports can resolve differently."
                                        (jai-ts-mode--member-owner (treesit-node-parent node)))
                                (mapconcat (lambda (c) (regexp-quote (char-to-string c)))
                                           name (rx (? "\\")))))
-                    (key (cons name escaped))
+                    (key (list name escaped (if project (project-root project) default-directory)))
                     (misses (if (equal key (car jai-ts-mode-references--negative))
                                 (cdr jai-ts-mode-references--negative)
                               (cdr (setq jai-ts-mode-references--negative
                                          (cons key (make-hash-table :test #'equal))))))
                     (jai-ts-mode-index--graph graph)
-                    shared hits)
+                    (shared (and jai-ts-mode-references--aggregate
+                                 (jai-ts-mode-index--table (list jai-ts-mode-references--aggregate))))
+                    hits)
                (pcase-dolist (`(,file . ,entries) graph)
-                 (puthash file (if (seq-some (lambda (e) (eq 'file (jai-ts-mode-entry-scope e))) entries)
+                 (puthash file (if (seq-some (lambda (e)
+                                               (and (eq 'file (jai-ts-mode-entry-scope e))
+                                                    (or (not jai-ts-mode-references--aggregate)
+                                                        (equal name (jai-ts-mode-entry-name e)))))
+                                             entries)
                                    'private 'shared)
                           members))
                (let ((scratch (generate-new-buffer " *jai-reference-scan*" t)))

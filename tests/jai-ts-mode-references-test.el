@@ -109,6 +109,12 @@
                    (apply fn args))))
         (should (length= (xref-backend-references 'jai-ts-mode "Bag") 1))
         (should (equal (sort scanned #'string<) '("main.jai" "other.jai"))))
+      (let ((read (symbol-function 'insert-file-contents)))
+        (cl-letf (((symbol-function 'insert-file-contents)
+                   (lambda (path &rest args)
+                     (should-not (equal (file-name-nondirectory path) "near.jai"))
+                     (apply read path args))))
+          (should (length= (xref-backend-references 'jai-ts-mode "Bag") 1))))
       ;; A previously negative file can gain references on disk or in an
       ;; unsaved, narrowed visiting buffer.  The cache must never hide them.
       (write-region "a: Bag; b: Bag;" nil "near.jai" nil 'silent)
@@ -119,5 +125,59 @@
         (goto-char (point-max)) (insert "\na: Bag;")
         (narrow-to-region 1 2))
       (should (length= (xref-backend-references 'jai-ts-mode "Bag") 2)))))
+
+(ert-deftest jai-ts-mode-references-direct-type ()
+  "Direct imports and load-graph declarations need no full export table."
+  (jai-ts-mode-test-project
+      '(("modules/Lib.jai" . "Thing :: struct (T: Type) {} local: Thing(int);")
+        ("app.jai" . "#import \"Lib\"; a: Thing(int);
+f :: () { Thing :: struct {} local: Thing; }")
+        ("shadow.jai" . "#import \"Lib\"; Thing :: struct {} b: Thing;")
+        ("private.jai" . "#import \"Lib\"; #scope_file Thing :: struct {} b: Thing;")
+        ("main.jai" . "#load \"child.jai\"; #import \"Lib\";")
+        ("child.jai" . "c: Thing(int);"))
+    (let ((jai-ts-mode-reference-scope 'project))
+      (cl-letf (((symbol-function 'project-current) (lambda (&rest _) (cons 'transient root)))
+                ((symbol-function 'project-files) (lambda (&rest _) (mapcar #'car sources)))
+                ((symbol-function 'jai-ts-mode-index--dependencies)
+                 (lambda (&rest _) (ert-fail "Unexpected full import traversal"))))
+        (should (equal (mapcar (lambda (x) (file-name-nondirectory
+                                           (xref-file-location-file (xref-item-location x))))
+                               (xref-backend-references 'jai-ts-mode "Thing"))
+                       '("app.jai" "child.jai" "Lib.jai")))))))
+
+(ert-deftest jai-ts-mode-references-indirect-type ()
+  "Keep normal lookup for block imports, reexports and module shadowing."
+  (jai-ts-mode-test-project
+      '(("modules/Lib.jai" . "Thing :: struct {}")
+        ("modules/Other.jai" . "Thing :: struct {}")
+        ("modules/Wrap.jai" . "#import \"Lib\";")
+        ("app.jai" . "#import \"Lib\"; a: Thing;
+f :: () { #import \"Other\"; b: Thing; }")
+        ("named.jai" . "#import \"Lib\"; Thing :: #load \"empty.jai\"; v: Thing;")
+        ("empty.jai" . "")
+        ("near/modules/Lib.jai" . "Thing :: struct {}")
+        ("near/shadow.jai" . "#import \"Lib\"; other: Thing;")
+        ("alias.jai" . "M :: #import \"Lib\"; a: M.Thing; b: Thing;")
+        ("reexport.jai" . "#import \"Wrap\"; w: Thing;"))
+    (let ((jai-ts-mode-reference-scope 'project))
+      (cl-letf (((symbol-function 'project-current) (lambda (&rest _) (cons 'transient root)))
+                ((symbol-function 'project-files) (lambda (&rest _) (mapcar #'car sources))))
+        (should (equal (mapcar (lambda (x) (file-name-nondirectory
+                                           (xref-file-location-file (xref-item-location x))))
+                               (xref-backend-references 'jai-ts-mode "Thing"))
+                       '("alias.jai" "app.jai" "named.jai" "reexport.jai")))))))
+
+(ert-deftest jai-ts-mode-references-type-private-alias ()
+  (jai-ts-mode-test-project
+      '(("modules/Lib.jai" . "Thing :: struct {}")
+        ("main.jai" . "#load \"app.jai\"; #load \"alias.jai\"; #import \"Lib\";")
+        ("app.jai" . "#scope_file Thing :: struct {} x: Thing;"))
+    (skip-unless (ignore-errors (make-symbolic-link "app.jai" "alias.jai") t))
+    (let ((jai-ts-mode-entry-file (expand-file-name "main.jai"))
+          (jai-ts-mode-reference-scope 'project))
+      (cl-letf (((symbol-function 'project-current) (lambda (&rest _) (cons 'transient root)))
+                ((symbol-function 'project-files) (lambda (&rest _) '("app.jai"))))
+        (should-not (xref-backend-references 'jai-ts-mode "Thing"))))))
 
 (provide 'jai-ts-mode-references-test)
