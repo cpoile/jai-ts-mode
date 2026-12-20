@@ -323,6 +323,46 @@ fields but mask unbound names so they cannot resolve to unrelated globals."
                                            (jai-ts-mode-types--instance-locals instance) indices call
                                            (jai-ts-mode-types--instance-node instance))))))))
 
+(defun jai-ts-mode-types--qualified-parts (type)
+  "Reuse parsed qualifiers of TYPE within a reference scan."
+  (when (string-match-p (rx ")" (* space) (or "." "/*" "//")) type)
+    (if (not jai-ts-mode-types--memo)
+        (jai-ts-mode-types--parse-qualified type)
+      ;; The qualifier may be inside an argument, as in Box(Table(K,V).Entry).
+      ;; Cache that negative result too.
+      (let* ((key (cons 'qualified type))
+             (hit (gethash key jai-ts-mode-types--memo :absent)))
+        (if (eq hit :absent)
+            (puthash key (jai-ts-mode-types--parse-qualified type) jai-ts-mode-types--memo)
+          hit)))))
+
+(defun jai-ts-mode-types--parse-qualified (type)
+  "Split TYPE at the first applied qualifier, as in Table(K, V).Entry.
+Walk only the outer type, ignoring dots in arguments, strings and comments.
+Return the first application and following (NAME . ARGUMENT-TEXT) pairs."
+  (with-temp-buffer
+    (insert "x: " (string-trim-left type (rx (+ "*" (* space)))) ";")
+    (let* ((root (treesit-parser-root-node (treesit-parser-create 'jai)))
+           (decl (treesit-node-child root 0 t))
+           (types (treesit-node-child-by-field-name decl "type"))
+           (part (treesit-node-child types 0 t))
+           tail first rest)
+      (unless (treesit-node-check root 'has-error)
+        (while part
+          (let (args)
+            (when (equal (treesit-node-type part) "parameterized_type")
+              (when tail (setq first part rest tail))
+              (setq args (substring (treesit-node-text
+                                     (jai-ts-mode-index-child part "assignment_parameters") t) 1 -1)
+                    part (treesit-node-child part 0 t)))
+            (if (equal (treesit-node-type part) "member_type")
+                (progn
+                  (push (cons (treesit-node-text (treesit-node-child-by-field-name part "member") t)
+                              args) tail)
+                  (setq part (treesit-node-child part 0 t)))
+              (setq part nil))))
+        (when first (cons (treesit-node-text first t) rest))))))
+
 (defun jai-ts-mode-types--resolve (type namespace locals indices &optional call node)
   "Resolve an explicit TYPE with INDICES subscripts, retaining module context.
 NODE is the source site of the type, for imports in enclosing blocks."
@@ -335,26 +375,41 @@ NODE is the source site of the type, for imports in enclosing blocks."
       (while (and (> indices 0)
                   (string-match (rx bos (or (seq "[" (* (not (any "]"))) "]") "*") (* space)) type))
         (setq type (substring type (match-end 0)) indices (1- indices)))
-      (let* ((open (and (string-suffix-p ")" type) (string-search "(" type)))
-             (args (when open (substring type (1+ open) -1))))
-        (setq type (replace-regexp-in-string "[ \t\r\n]" "" (substring type 0 open)))
-        (when (string-match (rx bos (* "*") (group (+ (any alnum "_"))
-                                                   (* "." (+ (any alnum "_")))) eos) type)
-          (let* ((names (split-string (match-string 1 type) "\\."))
-                 (scope namespace) actual)
-            (while (and (jai-ts-mode-types--instance-p scope)
-                        (not (setq actual (assoc (car names) (jai-ts-mode-types--instance-bindings scope))))
-                        (not (jai-ts-mode-types--nested (car names) scope)))
-              (setq scope (jai-ts-mode-types--instance-origin scope)))
-            (if (and actual (null (cdr names)))
-                (unless args (jai-ts-mode-types--actual scope (cdr actual) indices))
-              (when-let* ((target
-                           (if actual
-                               (when-let* ((base (jai-ts-mode-types--actual scope (cdr actual) 0)))
-                                 (jai-ts-mode-types--qualified (cdr names) nil locals base))
-                             (jai-ts-mode-types--qualified names scope locals nil node))))
-                (jai-ts-mode-types--specialize (car target) (cdr target) indices args
-                                               namespace locals call node)))))))))
+      (let* ((parts (jai-ts-mode-types--qualified-parts type))
+             (base (jai-ts-mode-types--resolve-head (or (car parts) type) namespace locals
+                                                    (if parts 0 indices) call node))
+             (tail (cdr parts)))
+        (while (and base tail)
+          (pcase-let* ((`(,name . ,args) (pop tail))
+                       (target (jai-ts-mode-types--qualified (list name) nil locals base)))
+            ;; Only the final bare type can be an open procedure parameter.
+            (setq base (and target (jai-ts-mode-types--specialize
+                                    (car target) (cdr target) (if tail 0 indices) args
+                                    namespace locals call (unless (and tail (null args)) node))))))
+        base))))
+
+(defun jai-ts-mode-types--resolve-head (type namespace locals indices call node)
+  "Resolve TYPE up to and including its first application."
+  (let* ((open (and (string-suffix-p ")" type) (string-search "(" type)))
+         (args (when open (substring type (1+ open) -1))))
+    (setq type (replace-regexp-in-string "[ \t\r\n]" "" (substring type 0 open)))
+    (when (string-match (rx bos (* "*") (group (+ (any alnum "_"))
+                                               (* "." (+ (any alnum "_")))) eos) type)
+      (let* ((names (split-string (match-string 1 type) "\\."))
+             (scope namespace) actual)
+        (while (and (jai-ts-mode-types--instance-p scope)
+                    (not (setq actual (assoc (car names) (jai-ts-mode-types--instance-bindings scope))))
+                    (not (jai-ts-mode-types--nested (car names) scope)))
+          (setq scope (jai-ts-mode-types--instance-origin scope)))
+        (if (and actual (null (cdr names)))
+            (unless args (jai-ts-mode-types--actual scope (cdr actual) indices))
+          (when-let* ((target
+                       (if actual
+                           (when-let* ((base (jai-ts-mode-types--actual scope (cdr actual) 0)))
+                             (jai-ts-mode-types--qualified (cdr names) nil locals base))
+                         (jai-ts-mode-types--qualified names scope locals nil node))))
+            (jai-ts-mode-types--specialize (car target) (cdr target) indices args
+                                           namespace locals call node)))))))
 
 (defun jai-ts-mode-types--iterator (node locals)
   "Return the sequence of a named or implicit element binding at NODE."
@@ -434,7 +489,7 @@ Lexical bindings precede promotions, then globals from SHARED or the index."
            ("*" (recur (field node "operand") (max 0 (1- indices))))))
         ((and "member_expression" (guard (jai-ts-mode-index-child node "postfix_dereference")))
          (recur (field node "object") (1+ indices)))
-        ((or "array_type" "pointer_type")
+        ((or "array_type" "pointer_type" "parameterized_type" "member_type")
          (jai-ts-mode-types--resolve (treesit-node-text node t) nil locals indices nil node))
         ((or "cast_expression" "struct_literal")
          (jai-ts-mode-types--resolve (treesit-node-text (field node "type") t) nil locals indices nil node))
@@ -512,7 +567,8 @@ Lexical bindings precede promotions, then globals from SHARED or the index."
          receiver)
     (while (and node (= end (treesit-node-end node)))
       (when (member (treesit-node-type node)
-                    '("identifier" "member_expression" "index_expression" "call_expression"
+                    '("identifier" "member_type" "parameterized_type"
+                      "member_expression" "index_expression" "call_expression"
                       "parenthesized_expression" "cast_expression" "struct_literal"))
         (setq receiver node))
       (setq node (treesit-node-parent node)))

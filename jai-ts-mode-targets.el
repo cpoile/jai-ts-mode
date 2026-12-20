@@ -23,15 +23,17 @@
 
 (defun jai-ts-mode-targets--struct (app locals)
   "Resolve the qualified struct name of parameterized type APP."
-  (let ((head (treesit-node-child app 0 t)) names)
-    (while (equal (treesit-node-type head) "member_type")
-      (push (treesit-node-text (treesit-node-child-by-field-name head "member") t) names)
-      (setq head (treesit-node-child head 0 t)))
-    (when (equal (treesit-node-type head) "identifier")
-      (push (treesit-node-text head t) names)
-      (when-let* ((target (jai-ts-mode-types--qualified names nil locals nil head))
-                  ((equal (jai-ts-mode-entry-kind (car target)) "struct_declaration")))
-        (list (car target))))))
+  (let* ((head (treesit-node-child app 0 t))
+         (id (if (equal (treesit-node-type head) "member_type")
+                 (treesit-node-child-by-field-name head "member")
+               head))
+         (name (treesit-node-text id t))
+         (entries (if (eq id head)
+                      (jai-ts-mode-types--lookup name nil locals id)
+                    (jai-ts-mode-types-lookup name id))))
+    (when (and (length= entries 1)
+               (equal (jai-ts-mode-entry-kind (car entries)) "struct_declaration"))
+      entries)))
 
 (defun jai-ts-mode-targets--label (name node)
   "Resolve a label against its direct owner, never an unrelated global."

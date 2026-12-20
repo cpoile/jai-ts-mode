@@ -234,5 +234,56 @@ main :: () { x: Outer.Part; "))
                      (should (<= count 11)))
             (should (<= count 128))))))))
 
+(ert-deftest jai-ts-mode-generic-specialized-qualifier ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"Lib\"; V :: struct { val: int; }
+main :: () {
+  a: M.Table(V).Entry;
+  b: [] *M.Table() /* default */ .Entry;
+  c: M.Table(N=4).Pair(Other=V).Entry;
+  a.value.|val; b[0].value.|default_field; c.first.|default_field; c.second.|val;
+}
+inspect :: (d: M.Table(V).Pair.Entry) { d.second.|default_field; }")
+        ("modules/Lib.jai" . "D :: struct { default_field: int; }
+Table :: struct (T: Type = D, N: int = 3) {
+  Entry :: struct { value: T; }
+  Pair :: struct (Other: Type = D) {
+    Entry :: struct { first: T; second: Other; }
+  }
+}"))
+    (dolist (want '("val" "default_field" "default_field" "val" "default_field"))
+      (should (equal (list want) (jai-ts-mode-test-candidates))))
+    (goto-char (point-min))
+    (dolist (target '(("Entry" 3) ("Pair" 4) ("Other" 4) ("Entry" 5)))
+      (search-forward (car target))
+      (let ((hits (xref-backend-definitions 'jai-ts-mode (car target))))
+        (should (length= hits 1))
+        (let ((loc (xref-item-location (car hits))))
+          (should (equal (expand-file-name "modules/Lib.jai") (xref-file-location-file loc)))
+          (should (= (cadr target) (xref-file-location-line loc))))))))
+
+(ert-deftest jai-ts-mode-generic-qualifier-completion ()
+  (dolist (expr '("G(int).|Entry" "G(int).|" "G(int).Pair(int).|Entry"))
+    (should (member "Entry" (jai-ts-mode-inference-test
+                             (concat "G :: struct (T: Type) {
+  Entry :: struct { value: T; }
+  Pair :: struct (U: Type) { Entry :: struct { first: T; second: U; } }
+}
+main :: () { a: " expr "; }"))))))
+
+(ert-deftest jai-ts-mode-generic-qualifier-in-argument ()
+  (let ((jai-ts-mode-types--memo (make-hash-table :test #'equal))
+        (parse (symbol-function 'jai-ts-mode-types--parse-qualified)) (count 0))
+    (cl-letf (((symbol-function 'jai-ts-mode-types--parse-qualified)
+               (lambda (text) (cl-incf count) (funcall parse text))))
+      (dotimes (_ 5)
+        (should-not (jai-ts-mode-types--qualified-parts "Box(G(V).Entry)")))
+      (should (= count 1))))
+  (should (equal '("val") (jai-ts-mode-inference-test
+                           "V :: struct { val: int; }
+G :: struct (T: Type) { Entry :: struct { value: T; } }
+Box :: struct (Item: Type) { item: Item; }
+main :: () { a: Box(G(V).Entry); a.item.value.| }"))))
+
 (provide 'jai-ts-mode-generic-test)
 ;;; jai-ts-mode-generic-test.el ends here
