@@ -125,7 +125,7 @@ Never enter methods, nested aggregates or expressions in conditions."
 (cl-defstruct jai-ts-mode-types--instance
   "One parameterized struct lookup.  Fields stay in their declaring module.
 Arguments are interpreted in the caller's scope, including outer bindings."
-  origin bindings caller locals call nested promotions node)
+  origin bindings caller locals call nested promotions node element)
 
 (defun jai-ts-mode-types--origin (entry namespace)
   "Resolve type names relative to their declaring module."
@@ -485,6 +485,53 @@ Return the first application and following (NAME . ARGUMENT-TEXT) pairs."
               (setq part nil))))
         (when first (cons (treesit-node-text first t) rest))))))
 
+(defun jai-ts-mode-types--builtin (layout &optional element namespace locals call node)
+  "Read LAYOUT from Preload, never from a shadowing application declaration.
+Keep ELEMENT in its original scope.  The SDK's data pointer describes the
+storage layout and does not specify the element type of a Jai array."
+  (when-let* ((sdk (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))
+              (file (expand-file-name "modules/Preload.jai" sdk))
+              ((not (file-remote-p file)))
+              (module (cons 'module file))
+              (entries (jai-ts-mode-types--lookup layout module nil))
+              ((length= entries 1))
+              (entry (car entries))
+              ((equal (jai-ts-mode-entry-kind entry) "struct_declaration"))
+              (members (jai-ts-mode-types--members entry)))
+    (cons members
+          (if element
+              (make-jai-ts-mode-types--instance
+               :origin (list 'inside file file) :element element :caller namespace
+               :locals locals :call call :node node)
+            (list 'inside file file)))))
+
+(defun jai-ts-mode-types--consensus (types)
+  "Return the common result of distinct overload TYPES.
+Arrays may share a layout even when element bindings are different.
+Keep each binding until a use of .data can resolve the element."
+  (if (length= types 1) (car types)
+    (when (and types
+               (cl-loop for (fields . ns) in types
+                        always (and (eq fields (caar types))
+                                    (jai-ts-mode-types--instance-p ns)
+                                    (jai-ts-mode-types--instance-element ns))))
+      (cons (caar types)
+            (make-jai-ts-mode-types--instance
+             :origin (jai-ts-mode-types--instance-origin (cdar types))
+             :element (mapcar #'cdr types))))))
+
+(defun jai-ts-mode-types--data (array indices)
+  "Follow the typed data pointer of ARRAY through INDICES subscripts."
+  (let ((element (jai-ts-mode-types--instance-element array)))
+    (if (stringp element)
+        (jai-ts-mode-types--actual array element indices)
+      (jai-ts-mode-types--consensus
+       (delete-dups (mapcar (lambda (a) (jai-ts-mode-types--data a indices)) element))))))
+
+(defconst jai-ts-mode-types--array-prefix
+  (rx bos (* "*" (* space)) "[" (group (* (not (any "]")))) "]" (* space)
+      (group (+ anything)) eos))
+
 (defun jai-ts-mode-types--resolve (type namespace locals indices &optional call node)
   "Resolve an explicit TYPE with INDICES subscripts, retaining module context.
 NODE is the source site of the type, for imports in enclosing blocks."
@@ -497,18 +544,27 @@ NODE is the source site of the type, for imports in enclosing blocks."
       (while (and (> indices 0)
                   (string-match (rx bos (or (seq "[" (* (not (any "]"))) "]") "*") (* space)) type))
         (setq type (substring type (match-end 0)) indices (1- indices)))
-      (let* ((parts (jai-ts-mode-types--qualified-parts type))
-             (base (jai-ts-mode-types--resolve-head (or (car parts) type) namespace locals
-                                                    (if parts 0 indices) call node))
-             (tail (cdr parts)))
-        (while (and base tail)
-          (pcase-let* ((`(,name . ,args) (pop tail))
-                       (target (jai-ts-mode-types--qualified (list name) nil locals base)))
-            ;; Only the final bare type can be an open procedure parameter.
-            (setq base (and target (jai-ts-mode-types--specialize
-                                    (car target) (cdr target) (if tail 0 indices) args
-                                    namespace locals call (unless (and tail (null args)) node))))))
-        base))))
+      (let ((case-fold-search nil))
+        (cond
+         ((and (zerop indices) (string-match jai-ts-mode-types--array-prefix type))
+          (jai-ts-mode-types--builtin
+           (if (equal (string-trim (match-string 1 type)) "..") "Resizable_Array" "Array_View_64")
+           (match-string 2 type) namespace locals call node))
+         ((and (zerop indices) (string-match-p (rx bos (* "*" (* space)) "string" eos) type))
+          (jai-ts-mode-types--builtin "Newstring"))
+         (t
+          (let* ((parts (jai-ts-mode-types--qualified-parts type))
+                 (base (jai-ts-mode-types--resolve-head (or (car parts) type) namespace locals
+                                                        (if parts 0 indices) call node))
+                 (tail (cdr parts)))
+            (while (and base tail)
+              (pcase-let* ((`(,name . ,args) (pop tail))
+                           (target (jai-ts-mode-types--qualified (list name) nil locals base)))
+                ;; Only the final bare type can be an open procedure parameter.
+                (setq base (and target (jai-ts-mode-types--specialize
+                                        (car target) (cdr target) (if tail 0 indices) args
+                                        namespace locals call (unless (and tail (null args)) node))))))
+            base)))))))
 
 (defun jai-ts-mode-types--resolve-head (type namespace locals indices call node)
   "Resolve TYPE up to and including its first application."
@@ -631,6 +687,7 @@ Check locals, promotions and enclosing parameters before SHARED or the index."
       (pcase (treesit-node-type node)
         ("parenthesized_expression"
          (jai-ts-mode-types--expression (treesit-node-child node 0 t) locals indices (1+ depth) slot))
+        ("string" (when (zerop indices) (jai-ts-mode-types--builtin "Newstring")))
         ("index_expression" (recur (field node "object") (1+ indices)))
         ("unary_expression"
          (pcase (treesit-node-text (field node "operator") t)
@@ -667,10 +724,10 @@ Check locals, promotions and enclosing parameters before SHARED or the index."
                                            (jai-ts-mode-types--resolve
                                             result (jai-ts-mode-types--origin e (cdr selected))
                                             (jai-ts-mode-types--locals e) indices
-                                            (and result (string-match-p "[.(]" result)
+                                            (and result (string-match-p (rx (any ".([")) result)
                                                  (list e node locals depth))
                                             (jai-ts-mode-types--local-node e))))))))
-           (when (length= types 1) (car types))))
+           (jai-ts-mode-types--consensus types)))
         ((or "identifier" "member_expression")
          (if-let* ((iter (jai-ts-mode-types--iterator node locals)))
              (let ((pointer (seq-some (lambda (n) (equal (treesit-node-type n) "*"))
@@ -679,9 +736,14 @@ Check locals, promotions and enclosing parameters before SHARED or the index."
                 iter (jai-ts-mode-visible-locals iter (treesit-node-start iter))
                 (if pointer (max 1 indices) (1+ indices)) (1+ depth)))
            (pcase-let* ((`(,entries . ,ns) (select node))
-                        (entry (and (length= entries 1) (car entries))))
+                        (entry (and (length= entries 1) (car entries)))
+                        (array (and entry (equal (jai-ts-mode-entry-name entry) "data")
+                                    (jai-ts-mode-types--origin entry ns))))
              (when entry
                (cond
+                ((and (jai-ts-mode-types--instance-p array)
+                      (jai-ts-mode-types--instance-element array))
+                 (jai-ts-mode-types--data array (max 0 (1- indices))))
                 ((jai-ts-mode-types--type-parameter-p entry)
                  (jai-ts-mode-types--specialize entry ns indices))
                 ((and (equal (jai-ts-mode-entry-kind entry) "import") (zerop indices))
@@ -711,7 +773,7 @@ Check locals, promotions and enclosing parameters before SHARED or the index."
          receiver)
     (while (and node (= end (treesit-node-end node)))
       (when (member (treesit-node-type node)
-                    '("identifier" "member_type" "parameterized_type"
+                    '("identifier" "string" "member_type" "parameterized_type"
                       "member_expression" "index_expression" "call_expression"
                       "parenthesized_expression" "cast_expression" "struct_literal"))
         (setq receiver node))

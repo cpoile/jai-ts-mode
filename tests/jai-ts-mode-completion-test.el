@@ -8,7 +8,10 @@
   (goto-char (point-min))
   (search-forward "|")
   (delete-char -1)
-  (let* ((before (point)) (result (jai-ts-mode-completion-at-point)))
+  ;; Standalone snippets should not depend on an SDK on the test runner's PATH.
+  (let* ((jai-ts-mode-jai-directory (or jai-ts-mode-jai-directory
+                                         (expand-file-name "no-sdk/" default-directory)))
+         (before (point)) (result (jai-ts-mode-completion-at-point)))
     (should (= before (point)))
     (when result
       (pcase-let ((`(,beg ,end ,table . ,_) result))

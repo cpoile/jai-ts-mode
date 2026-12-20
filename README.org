@@ -135,6 +135,9 @@ struct literals, casts, local initializers, simple destructuring of procedure
 results, and named and implicit array iterators. It can also infer members in
 the following cases.
 
+- With a Jai SDK, string and array members lead to their storage layouts
+  in =modules/Preload.jai=. For =a: [..] Item=, =a.data[0]= retains the
+  element type =Item= even though the storage layout uses a raw pointer.
 - In ~color: Color = .Red;~ the annotation supplies the enum for completion
   and navigation. Assignments, equality comparisons and single return values
   can also supply the expected type.

@@ -105,23 +105,25 @@ Use :type for explicit type arguments, :unresolved for forms like Box($T)."
 (defun jai-ts-mode-call-generic (entry call result indices)
   "Map a polymorphic RESULT to (ARGUMENT . SUBSCRIPTS) at CALL.
 ARGUMENT is a type spelling for $T: Type, an expression node otherwise.
-Return nil for a concrete return and :unresolved for a type variable
-that cannot yield members.  Never look up such a variable as a global."
+Return nil for a concrete return (including an unconsumed array)
+and :unresolved for a variable that cannot yield members.  Never look
+up such a variable as a global."
   (when-let* ((result)
               (params (jai-ts-mode-entry-parameters entry))
               (pattern (jai-ts-mode-call--type-pattern result))
               (binding (jai-ts-mode-call--binding params (car pattern))))
     (let* ((wrappers (cdr pattern))
            (consumed (min (length wrappers) indices)))
-      (or (and (consp binding)
-               ;; Remaining pointers are transparent to member access.
-               (not (string-match-p "a" wrappers consumed))
-               (when-let* ((value (jai-ts-mode-call--argument params call (car binding))))
-                 (if (eq (cdr binding) :type)
-                     (when-let* ((type (jai-ts-mode-index-type-argument value)))
-                       (cons type (- indices consumed)))
-                   (cons value (+ (- indices consumed) (cdr binding))))))
-          :unresolved))))
+      ;; The array itself has a concrete layout.  Bind its element later
+      ;; when following .data, never by looking up a global named T.
+      (unless (string-match-p "a" wrappers consumed)
+        (or (and (consp binding)
+                 (when-let* ((value (jai-ts-mode-call--argument params call (car binding))))
+                   (if (eq (cdr binding) :type)
+                       (when-let* ((type (jai-ts-mode-index-type-argument value)))
+                         (cons type (- indices consumed)))
+                     (cons value (+ (- indices consumed) (cdr binding))))))
+            :unresolved)))))
 
 (defun jai-ts-mode-call-receiver (entry call name)
   "Bind NAME in a dependent return such as table.Value_Type or T.Value.
