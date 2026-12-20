@@ -14,6 +14,7 @@
 (require 'xref)
 
 (require 'jai-ts-mode-references)
+(require 'jai-ts-mode-iteration)
 
 (defvar-local jai-ts-mode-xref-fallback-backend nil
   "Optional xref backend for unresolved definitions and non-local references.
@@ -36,11 +37,13 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
       (cdr jai-ts-mode-xref--cache))))
 
 (defun jai-ts-mode-xref-backend ()
-  "Offer standard xref navigation for Jai identifiers and source directives."
+  "Offer xref for identifiers, source directives and resolved custom loops."
   (when (and (treesit-parser-list) (not (use-region-p)))
     (let ((node (jai-ts-mode--node-at-point)))
       (when (and node (or (equal (treesit-node-type node) "identifier")
-                          (jai-ts-mode-source-directive node)))
+                          (jai-ts-mode-source-directive node)
+                          (and (equal (treesit-node-type node) "for")
+                               (jai-ts-mode-iteration-target))))
         'jai-ts-mode))))
 
 (defun jai-ts-mode-xref--item (pos &optional file)
@@ -99,6 +102,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
 (cl-defmethod xref-backend-identifier-at-point ((_backend (eql jai-ts-mode)))
   (when-let* ((node (jai-ts-mode--node-at-point)))
     (or (cadr (jai-ts-mode-source-directive node))
+        (and (equal (treesit-node-type node) "for") "for")
         (and (equal (treesit-node-type node) "identifier")
              (jai-ts-mode--identifier node)))))
 
@@ -119,8 +123,12 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
                 (list (jai-ts-mode-xref--item decl))))))
         (save-restriction
           (widen)
-          (jai-ts-mode-xref--source-definitions
-           (and at-point (jai-ts-mode--node-at-point)) identifier))
+          (let ((node (and at-point (jai-ts-mode--node-at-point))))
+            (if (equal (treesit-node-type node) "for")
+                (when-let* ((entry (jai-ts-mode-iteration-target))
+                            (item (jai-ts-mode-xref--source-item entry)))
+                  (list item))
+              (jai-ts-mode-xref--source-definitions node identifier))))
         (when jai-ts-mode-xref-fallback-backend
           (xref-backend-definitions jai-ts-mode-xref-fallback-backend identifier)))))
 
