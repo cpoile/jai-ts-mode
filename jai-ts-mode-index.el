@@ -267,6 +267,13 @@ VALUE is the matching initializer, or :unknown outside a source scan."
               (pcase (treesit-node-type v)
                 ((or "identifier" "member_expression" "unary_expression")
                  (treesit-node-text v t))
+                ;; Alias :: Bucket(T, N).  Keep small applications only.
+                ;; The resolver checks that the callee is a struct.
+                ("call_expression"
+                 (when (and (<= (- (treesit-node-end v) (treesit-node-start v)) 1024)
+                            (member (treesit-node-type (treesit-node-child-by-field-name v "function"))
+                                    '("identifier" "member_expression")))
+                   (treesit-node-text v t)))
                 ("directive_type" (treesit-node-text (jai-ts-mode-index-child v "types") t))
                 (_ (treesit-node-text (treesit-node-child-by-field-name node "type") t))))
             (when (member (treesit-node-type v) '("struct_literal" "cast_expression"))

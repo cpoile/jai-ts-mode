@@ -5,6 +5,7 @@
 (require 'jai-ts-mode-index)
 
 (declare-function jai-ts-mode-types--expression "jai-ts-mode-types" (node locals indices depth &optional slot))
+(declare-function jai-ts-mode-types--nested-scope "jai-ts-mode-types" (base))
 
 (defvar jai-ts-mode-using--query
   (treesit-query-compile
@@ -76,20 +77,22 @@ An empty ENTRIES list masks a global when promotions are ambiguous."
                     (filter (jai-ts-mode-index-using decl))
                     ((or (eq filter t) (member (car filter) '("only" "except"))))
                     (base (jai-ts-mode-using--receiver decl)))
-          (maphash
-           (lambda (name entries)
-             (when (jai-ts-mode-index--allowed filter name)
-               (puthash name
-                        (if (or (gethash name table)
-                                (and (cdr entries)
-                                     (not (seq-every-p
-                                           (lambda (e) (equal (jai-ts-mode-entry-kind e)
-                                                              "procedure_declaration"))
-                                           entries))))
-                            '(nil)
-                          (cons entries (cdr base)))
-                        table)))
-           (jai-ts-mode-index--table (car base)))))
+          ;; An unqualified field needs the same nested aliases as a.b.
+          (let ((scope (or (jai-ts-mode-types--nested-scope base) (cdr base))))
+            (maphash
+             (lambda (name entries)
+               (when (jai-ts-mode-index--allowed filter name)
+                 (puthash name
+                          (if (or (gethash name table)
+                                  (and (cdr entries)
+                                       (not (seq-every-p
+                                             (lambda (e) (equal (jai-ts-mode-entry-kind e)
+                                                                "procedure_declaration"))
+                                             entries))))
+                              '(nil)
+                            (cons entries scope))
+                          table)))
+             (jai-ts-mode-index--table (car base))))))
       (unless (zerop (hash-table-count table)) table))))
 
 (defun jai-ts-mode-using-view (view node pos)

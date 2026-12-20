@@ -17,6 +17,10 @@
       (when (and block (= (treesit-node-start id) (jai-ts-mode-index-position entry))
                  (equal (treesit-node-text id t) (jai-ts-mode-entry-name entry))
                  (equal (treesit-node-type decl) (jai-ts-mode-entry-kind entry)))
+        ;; Read the parameter list on the same visit as the fields, including
+        ;; when a bare struct name may imply a default specialization.
+        (when (eq (jai-ts-mode-entry-line entry) :unknown)
+          (jai-ts-mode-index--populate-entry entry decl id))
         (dolist (field (treesit-node-children block t))
           (let ((filter (and (equal (treesit-node-type field) "using_statement")
                              (jai-ts-mode-index-using field))))
@@ -93,6 +97,9 @@ Arguments are interpreted in the caller's scope, including outer bindings."
 
 (defvar jai-ts-mode-types--memo nil)
 
+(defvar jai-ts-mode-types--remaining nil
+  "Remaining distinct expansions in one aggregate promotion graph.")
+
 (defun jai-ts-mode-types--declared-type (entry)
   "Follow ENTRY's type only while its source version is current."
   (and (jai-ts-mode-index-hydrate entry)
@@ -121,12 +128,24 @@ Arguments are interpreted in the caller's scope, including outer bindings."
          (key (list (jai-ts-mode-entry-file entry) (jai-ts-mode-entry-pos entry) ns indices
                     (length jai-ts-mode-types--path)))
          (hit (gethash key jai-ts-mode-types--memo 'unknown)))
-    (if (not (eq hit 'unknown)) hit
-      (puthash key (jai-ts-mode-types--expand entry ns indices) jai-ts-mode-types--memo))))
+    (cond ((not (eq hit 'unknown)) hit)
+          ;; Different type arguments can produce exponentially many paths
+          ;; despite the depth limit.  Abort this lookup, never cache a
+          ;; partial graph or exhaust the budget for a whole reference scan.
+          ((null jai-ts-mode-types--remaining)
+           (let ((jai-ts-mode-types--remaining 128))
+             (catch 'jai-ts-mode-types--limit
+               (jai-ts-mode-types--aggregate entry ns indices))))
+          ((zerop jai-ts-mode-types--remaining) (throw 'jai-ts-mode-types--limit nil))
+          (t (cl-decf jai-ts-mode-types--remaining)
+             (puthash key (jai-ts-mode-types--expand entry ns indices) jai-ts-mode-types--memo)))))
 
 (defun jai-ts-mode-types--expand (entry ns indices)
   "Expand aliases and promoted fields, retaining direct field precedence."
-  (let ((key (cons (jai-ts-mode-entry-file entry) (jai-ts-mode-entry-pos entry))))
+  ;; Wrapper(Wrapper(K)) can promote through the same declaration twice.
+  (let ((key (list (jai-ts-mode-entry-file entry) (jai-ts-mode-entry-pos entry)
+                   (and (jai-ts-mode-types--instance-p ns)
+                        (jai-ts-mode-types--instance-bindings ns)))))
     (unless (or (member key jai-ts-mode-types--path) (>= (length jai-ts-mode-types--path) 24))
       (let ((jai-ts-mode-types--path (cons key jai-ts-mode-types--path))
             (origin (jai-ts-mode-types--origin entry ns))
@@ -137,14 +156,15 @@ Arguments are interpreted in the caller's scope, including outer bindings."
               ((zerop indices)
                (let* ((direct (jai-ts-mode-types--members entry))
                       (names (mapcar #'jai-ts-mode-entry-name direct))
-                      (scope (and (seq-some #'jai-ts-mode-entry-using direct)
-                                  (jai-ts-mode-types--nested-scope (cons direct origin))))
+                      (using (seq-some #'jai-ts-mode-entry-using direct))
+                      (scope (and using (jai-ts-mode-types--nested-scope (cons direct origin))))
+                      ;; Sibling promotions share one lexical environment.
+                      (site (and using (jai-ts-mode-types--local-node entry)))
                       promoted)
                  (dolist (field direct)
                    (when-let* ((filter (jai-ts-mode-entry-using field))
                                (base (jai-ts-mode-types--resolve (jai-ts-mode-entry-type field)
-                                                                 (or scope origin) locals 0 nil
-                                                                 (jai-ts-mode-types--local-node field))))
+                                                                 (or scope origin) locals 0 nil site)))
                      (let ((context (or (jai-ts-mode-types--nested-scope base) (cdr base))))
                        (dolist (child (car base))
                          (let ((name (jai-ts-mode-entry-name child)))
@@ -186,7 +206,7 @@ Arguments are interpreted in the caller's scope, including outer bindings."
             (setq namespace (cons 'module file)
                   entries (jai-ts-mode-types--lookup name namespace locals))
           (setq namespace (jai-ts-mode-types--nested-scope
-                           (or base (jai-ts-mode-types--aggregate entry namespace 0)))
+                           (or base (jai-ts-mode-types--specialize entry namespace 0)))
                 entries (jai-ts-mode-types--nested name namespace)
                 base nil))))
     (when (and (null names) (length= entries 1))
@@ -255,15 +275,33 @@ their declaration environment."
                   bindings)))
         bindings))))
 
-(defun jai-ts-mode-types--instantiate (entry ns args caller locals call node)
-  "Return direct fields of ENTRY with type parameters bound to ARGS."
-  (when-let* (((equal (jai-ts-mode-entry-kind entry) "struct_declaration"))
-              ((jai-ts-mode-index-hydrate entry))
-              (bindings (jai-ts-mode-types--bindings entry args))
-              (fields (jai-ts-mode-types--members entry)))
-    (cons fields (make-jai-ts-mode-types--instance
+(defun jai-ts-mode-types--specialize (entry ns indices &optional text caller locals call node)
+  "Follow ENTRY in NS, applying defaults also on intermediate qualifiers."
+  (cond ((and (zerop indices) (equal (jai-ts-mode-entry-kind entry) "struct_declaration"))
+         (jai-ts-mode-types--instantiate entry ns text caller locals call node))
+        ((not text) (jai-ts-mode-types--aggregate entry ns indices))))
+
+(defun jai-ts-mode-types--instantiate (entry ns text caller locals call node)
+  "Resolve struct ENTRY with argument TEXT, or a bare type when TEXT is nil.
+A bare procedure parameter matches every specialization.  Keep its known
+fields but mask unbound names so they cannot resolve to unrelated globals."
+  (when (or (numberp (jai-ts-mode-entry-line entry))
+            (jai-ts-mode-types--members entry))
+    (let ((params (jai-ts-mode-entry-parameters entry)))
+      (if (not params)
+          (unless text (jai-ts-mode-types--aggregate entry ns 0))
+        (when-let* ((bindings
+                     (cond
+                      (text (jai-ts-mode-types--bindings entry (jai-ts-mode-types--type-arguments text)))
+                      ((or (and node (equal (treesit-node-type (treesit-node-parent node)) "parameter"))
+                           (not (seq-every-p (lambda (p) (nth 5 p)) params)))
+                       (mapcar (lambda (p) (cons (car p) :value)) params))
+                      (t (jai-ts-mode-types--bindings entry nil)))))
+          (jai-ts-mode-types--aggregate
+           entry (make-jai-ts-mode-types--instance
                   :origin (jai-ts-mode-types--origin entry ns)
-                  :bindings bindings :caller caller :locals locals :call call :node node))))
+                  :bindings bindings :caller caller :locals locals :call call :node node)
+           0))))))
 
 (defun jai-ts-mode-types--actual (instance type indices)
   "Interpret TYPE at its application site, or in INSTANCE for a default."
@@ -315,12 +353,8 @@ NODE is the source site of the type, for imports in enclosing blocks."
                                (when-let* ((base (jai-ts-mode-types--actual scope (cdr actual) 0)))
                                  (jai-ts-mode-types--qualified (cdr names) nil locals base))
                              (jai-ts-mode-types--qualified names scope locals nil node))))
-                (if args
-                    (when (zerop indices)
-                      (jai-ts-mode-types--instantiate (car target) (cdr target)
-                                                      (jai-ts-mode-types--type-arguments args)
-                                                      namespace locals call node))
-                  (jai-ts-mode-types--aggregate (car target) (cdr target) indices))))))))))
+                (jai-ts-mode-types--specialize (car target) (cdr target) indices args
+                                               namespace locals call node)))))))))
 
 (defun jai-ts-mode-types--iterator (node locals)
   "Return the sequence of a named or implicit element binding at NODE."
@@ -469,7 +503,7 @@ Lexical bindings precede promotions, then globals from SHARED or the index."
                      (jai-ts-mode-types--expression
                       value (jai-ts-mode-visible-locals value (treesit-node-start value))
                       indices (1+ depth) (unless (cdr values) index)))))
-                ((zerop indices) (jai-ts-mode-types--aggregate entry ns indices))))))))))))
+                ((zerop indices) (jai-ts-mode-types--specialize entry ns indices))))))))))))
 
 (defun jai-ts-mode-types-at-dot (dot locals)
   "Find the complete receiver ending before DOT, even during error recovery."

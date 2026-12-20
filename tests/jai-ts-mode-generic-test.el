@@ -140,5 +140,99 @@ Outer :: struct { Box :: struct (N: int) { values: [N]int; } }"))
           (should (equal (expand-file-name (car target)) (xref-file-location-file loc)))
           (should (= (cadr target) (xref-file-location-line loc))))))))
 
+(ert-deftest jai-ts-mode-generic-bare-defaults ()
+  "Bare variable types use defaults but bare procedure parameters are open."
+  (let ((source "K :: struct { key: int; } T :: struct { unrelated: int; }
+Holder :: struct (T: Type = K, N: int = 2) { items: [N]T; }
+Outer :: struct { inner: Holder; }
+global: Holder;
+main :: (any: Holder, ptr: *Holder, fixed: Holder(), outer: Outer) { local: Holder; "))
+    (dolist (name '("local" "global" "fixed" "outer.inner"))
+      (ert-info (name)
+        (should (equal '("key") (jai-ts-mode-inference-test
+                                 (concat source name ".items[0].| }"))))))
+    (dolist (name '("any" "ptr"))
+      (should (equal '("items") (jai-ts-mode-inference-test (concat source name ".| }"))))
+      (should-not (jai-ts-mode-inference-test (concat source name ".items[0].| }"))))))
+
+(ert-deftest jai-ts-mode-generic-application-alias ()
+  "An alias inside a struct captures its enclosing type arguments."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"Lib\"; V :: struct { val: int; }
+My_Bucket :: struct { data: [4]Wrong; } Wrong :: struct { wrong: int; }
+Alias :: M.Bucket(V, 4);
+main :: (using b: M.Array(V, 10), a: Alias) {
+  b.buckets[0].data[0].|val; a.data[0].|val; buckets[0].data[0].|val;
+}")
+        ("modules/Lib.jai" . "Bucket :: struct (T: Type, N: int) { data: [N]T; }
+Array :: struct (type: Type, size: int) {
+  My_Bucket :: Bucket(type, size);
+  buckets: [..]*My_Bucket;
+}"))
+    (dotimes (_ 3)
+      (should (equal '("val") (jai-ts-mode-test-candidates)))))
+  (should-not (jai-ts-mode-inference-test
+               "R :: struct { wrong: int; } make :: () -> R {}
+A :: make(); main :: (a: A) { a.| }")))
+
+(ert-deftest jai-ts-mode-generic-promoted-fields ()
+  (let ((source "K :: struct { key: int; } V :: struct { val: int; }
+Box :: struct (Item: Type, N: int = 4) { data: [N]Item; }
+Outer :: struct (T: Type = K) { using inner: Box(T); }
+main :: () { a: Outer; b: Outer(V); "))
+    (should (equal '("key") (jai-ts-mode-inference-test (concat source "a.data[0].| }"))))
+    (should (equal '("val") (jai-ts-mode-inference-test (concat source "b.data[0].| }")))))
+  (should (equal '("inner" "key") (jai-ts-mode-inference-test
+                                   "K :: struct { key: int; }
+Wrap :: struct (T: Type) { using inner: T; }
+main :: (w: Wrap(Wrap(K))) { w.| }")))
+  (should (equal '("next" "x") (jai-ts-mode-inference-test
+                                "Node :: struct (T: Type) { using next: *Node(T); x: T; }
+main :: (n: Node(int)) { n.| }"))))
+
+(ert-deftest jai-ts-mode-generic-reference-specializations ()
+  "Keep distinct specializations separate when a reference scan reuses its cache."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "A :: struct { field: int; }
+B :: struct { field: int; }
+Box :: struct (T: Type = A, N: int = 2) { data: [N]T; }
+main :: () { a: Box; b: Box(N=3, T=B); c: Box(N=3, T=A);
+  a.data[0].field;
+  b.data[0].field;
+  c.data[0].field;
+}"))
+    (let ((jai-ts-mode-reference-scope 'application))
+      (goto-char (point-min))
+      (dolist (lines '((5 7) (6)))
+        (search-forward "field:")
+        (backward-char)
+        (should (equal lines (mapcar (lambda (ref) (xref-file-location-line (xref-item-location ref)))
+                                     (xref-backend-references 'jai-ts-mode "field"))))))))
+
+(ert-deftest jai-ts-mode-generic-qualified-defaults ()
+  (let ((source "K :: struct { good: int; } T :: struct { wrong: int; }
+Box :: struct (V: Type) { item: V; }
+Outer :: struct (T: Type = K) { Part :: Box(T); }
+main :: () { x: Outer.Part; "))
+    (dolist (expr '("x" "Outer.Part" "Outer().Part"))
+      (should (equal '("good") (jai-ts-mode-inference-test (concat source expr ".item.| }")))))))
+
+(ert-deftest jai-ts-mode-generic-promotion-budget ()
+  (dolist (pair '(("" "") ("(T)" "(T)") ("(T)" "(int)")))
+    (let ((source "G0 :: struct (T: Type = int) { x,y: T; }\n") (count 0)
+          (expand (symbol-function 'jai-ts-mode-types--expand)))
+      (dotimes (i 10)
+        (setq source (concat source
+                             (format "G%d :: struct (T: Type = int) {
+  using,only(x) a: G%d%s; using,only(y) b: G%d%s;
+}\n" (1+ i) i (car pair) i (cadr pair)))))
+      (cl-letf (((symbol-function 'jai-ts-mode-types--expand)
+                 (lambda (&rest args) (cl-incf count) (apply expand args))))
+        (let ((names (jai-ts-mode-inference-test (concat source "main :: (g: G10(int)) { g.| }"))))
+          (if (equal (car pair) (cadr pair))
+              (progn (should (equal '("a" "b" "x" "y") names))
+                     (should (<= count 11)))
+            (should (<= count 128))))))))
+
 (provide 'jai-ts-mode-generic-test)
 ;;; jai-ts-mode-generic-test.el ends here
