@@ -200,7 +200,20 @@ Arguments are interpreted in the caller's scope, including outer bindings."
 (defun jai-ts-mode-types--locals (entry)
   "Use bindings at ENTRY's declaration, never those of a distant caller."
   (when-let* ((node (jai-ts-mode-types--local-node entry)))
-    (jai-ts-mode-visible-locals node (treesit-node-start node))))
+    (let* ((pos (treesit-node-start node))
+           (locals (jai-ts-mode-visible-locals node pos)))
+      ;; In (s: S(T), y: $T), the later polymorphic T must not resolve
+      ;; to a global.  Ordinary value parameters retain lexical order.
+      (when-let* (((eq (jai-ts-mode-entry-scope entry) 'local))
+                  ((equal (jai-ts-mode-entry-kind entry) "parameter"))
+                  (params (jai-ts-mode--ancestor node "named_parameters"))
+                  (end (treesit-node-end params))
+                  ((save-excursion (goto-char pos) (search-forward "$" end t)))
+                  (root (jai-ts-mode--binding-root node)))
+        (dolist (binding (jai-ts-mode--bindings root))
+          (when (and (not (nth 4 binding)) (< pos (nth 2 binding) end))
+            (push (cons (car binding) nil) locals))))
+      locals)))
 
 (defun jai-ts-mode-types--aggregate (entry ns indices)
   "Share repeated branches of a promotion graph during a single request."
@@ -358,34 +371,113 @@ MODE `siblings' also lets a field type refer to another field's type."
     (setq scope (jai-ts-mode-types--instance-origin scope)))
   scope)
 
-(defun jai-ts-mode-types--nominal (type namespace locals node &optional actual depth)
-  "Identify a struct by pointer depth, declaring file and source position.
-An ACTUAL argument may instantiate a generic struct.  A specialized
-formal is left unknown since its arguments could impose extra constraints."
-  (when (and type (< (or depth 0) 12))
-    (let* ((text (string-trim type))
-           (open (and actual (string-suffix-p ")" text) (string-search "(" text)))
-           (head (jai-ts-mode-types--head-name text open)))
-      (when-let* (((not (and open (jai-ts-mode-types--qualified-parts text))))
-                  ((string-match (rx bos (group (* "*")) (group (+ (any alnum "_"))
-                                                        (* "." (+ (any alnum "_")))) eos) head))
-                  (stars (length (match-string 1 head)))
-                  (names (split-string (match-string 2 head) "\\."))
-                  ((not (and node (not namespace) (not (assoc (car names) locals))
-                             (jai-ts-mode-types--enclosing-parameter (car names) node))))
-                  (target (jai-ts-mode-types--qualified
-                           names (jai-ts-mode-types--type-scope (car names) namespace) locals nil node))
-                  (entry (car target)))
-        (pcase (jai-ts-mode-entry-kind entry)
-          ("struct_declaration"
-           (list stars (jai-ts-mode-entry-file entry) (jai-ts-mode-index-position entry)))
-          ("const_declaration"
-           (when-let* ((alias (and (not open) (jai-ts-mode-types--declared-type entry)))
-                       (base (jai-ts-mode-types--nominal
-                              alias (jai-ts-mode-types--origin entry (cdr target))
-                              (jai-ts-mode-types--locals entry) (jai-ts-mode-types--local-node entry)
-                              actual (1+ (or depth 0)))))
-             (cons (+ stars (car base)) (cdr base)))))))))
+(defun jai-ts-mode-types--type-head (type namespace)
+  "Read (POINTERS NAMES ARGUMENTS SCOPE BINDING) for TYPE in NAMESPACE.
+Remove alignment from the head, preserving the original argument text."
+  (let* ((open (and (string-suffix-p ")" type) (string-search "(" type)))
+         (head (replace-regexp-in-string (rx (+ (or space "\\"))) "" (substring type 0 open))))
+    (when (string-match (rx bos (group (* "*")) (group (+ (any alnum "_"))
+                                                      (* "." (+ (any alnum "_")))) eos) head)
+      (let* ((stars (length (match-string 1 head)))
+             (names (split-string (match-string 2 head) "\\."))
+             (scope (jai-ts-mode-types--type-scope (car names) namespace))
+             (binding (and (jai-ts-mode-types--instance-p scope)
+                           (assoc (car names) (jai-ts-mode-types--instance-bindings scope)))))
+        (list stars names (and open (substring type (1+ open) -1)) scope binding)))))
+
+(defun jai-ts-mode-types--binding-site (instance type)
+  "Return (TYPE NAMESPACE LOCALS NODE CALL) for a binding of INSTANCE.
+Explicit arguments come from the caller, defaults from the declaration.
+A value parameter masks other names without providing a type."
+  (cond ((eq type :value) nil)
+        ((consp type)
+         (list (cadr type) instance (jai-ts-mode-types--locals (car type))
+               (jai-ts-mode-types--local-node (car type)) nil))
+        (t (list type (jai-ts-mode-types--instance-caller instance)
+                 (jai-ts-mode-types--instance-locals instance)
+                 (jai-ts-mode-types--instance-node instance)
+                 (jai-ts-mode-types--instance-call instance)))))
+
+(defun jai-ts-mode-types--nominal-binding (scope binding mode depth params)
+  "Follow BINDING in SCOPE without losing pointer depth or masking defaults."
+  (when-let* ((site (jai-ts-mode-types--binding-site scope binding)))
+    (pcase-let ((`(,type ,namespace ,locals ,node ,call) site))
+      (jai-ts-mode-types--nominal
+       type namespace locals node mode (1+ depth)
+       (cond (call (jai-ts-mode-entry-parameters (car call)))
+             ((stringp binding) params))))))
+
+(defun jai-ts-mode-types--nominal-struct (entry scope text caller locals node mode depth params)
+  "Identify ENTRY and, when provable, its concrete struct type arguments.
+A bare formal accepts every specialization.  Keep an incomplete actual's
+outer identity for that case, but never treat it as a concrete argument."
+  (let ((id (list 0 (jai-ts-mode-entry-file entry) (jai-ts-mode-index-position entry))))
+    (cond
+     ((and (not text) (not mode)) id)
+     ((not (and (jai-ts-mode-index-hydrate entry) (jai-ts-mode-index--entry-current-p entry))) nil)
+     ((not (jai-ts-mode-entry-parameters entry)) (unless text id))
+     (t
+      (let* ((instance (jai-ts-mode-types--struct-instance
+                        entry scope text caller locals nil node))
+             (args (and instance
+                        (cl-loop for (_ . binding) in (jai-ts-mode-types--instance-bindings instance)
+                                 for arg = (jai-ts-mode-types--nominal-binding
+                                            instance binding 'argument depth params)
+                                 unless arg return nil
+                                 collect arg))))
+        (cond (args (append id (list args)))
+              ((eq mode t) id)))))))
+
+(defvar jai-ts-mode-types--nominal-remaining nil
+  "Expansion budget shared by all branches of one nominal type.")
+
+(defun jai-ts-mode-types--nominal (type namespace locals node &optional mode depth params)
+  "Identify a struct by pointer depth, file, position and type arguments.
+MODE is nil for formals, t for actuals or `argument' for a type argument.
+PARAMS are procedure bindings which may shadow names inside applications."
+  (cond
+   ((not type) nil)
+   ((not depth)
+    (let ((jai-ts-mode-types--nominal-remaining 128))
+      (jai-ts-mode-types--nominal type namespace locals node mode 0 params)))
+   ((and (< depth 12) (> jai-ts-mode-types--nominal-remaining 0))
+    (cl-decf jai-ts-mode-types--nominal-remaining)
+    (setq type (string-trim type))
+    (pcase (jai-ts-mode-types--type-head type namespace)
+      (`(,stars ,names ,args ,scope ,binding)
+       (let ((name (car names)) base)
+         (unless (or (and args (jai-ts-mode-types--qualified-parts type))
+                     (and params (or (assoc name params) (jai-ts-mode-call--binding params name)))
+                     (and node (not namespace) (not (assoc name locals))
+                          (jai-ts-mode-types--enclosing-parameter name node)))
+           (if binding
+               (unless (or args (cdr names))
+                 (setq base (jai-ts-mode-types--nominal-binding scope (cdr binding) mode depth params)))
+             (when-let* ((target (jai-ts-mode-types--qualified names scope locals nil node))
+                         (entry (car target)))
+               (setq base
+                     (pcase (jai-ts-mode-entry-kind entry)
+                       ("struct_declaration"
+                        (jai-ts-mode-types--nominal-struct
+                         entry (cdr target) args namespace locals node mode depth params))
+                       ("const_declaration"
+                        (unless args
+                          (jai-ts-mode-types--nominal
+                           (jai-ts-mode-types--declared-type entry)
+                           (jai-ts-mode-types--origin entry (cdr target))
+                           (jai-ts-mode-types--locals entry) (jai-ts-mode-types--local-node entry)
+                           mode (1+ depth))))))))
+           (when base (cons (+ stars (car base)) (cdr base))))))))))
+
+(defun jai-ts-mode-types--nominal-match (actual formal)
+  "Return t, nil, or :unknown for ACTUAL against FORMAL."
+  (cond ((not formal) :unknown)
+        ((not (and (= (car actual) (car formal))
+                   (equal (nth 1 actual) (nth 1 formal))
+                   (= (nth 2 actual) (nth 2 formal)))) nil)
+        ((not (nth 3 formal)) t)
+        ((not (nth 3 actual)) :unknown)
+        (t (equal (nth 3 actual) (nth 3 formal)))))
 
 (defun jai-ts-mode-types--inner (node)
   "Skip comments before a parenthesized expression."
@@ -458,17 +550,13 @@ formal is left unknown since its arguments could impose extra constraints."
   "Resolve a parameter or result TYPE in ENTRY's declaration scope."
   (when-let* (((not (or (eq (jai-ts-mode-entry-scope entry) 'member)
                          (jai-ts-mode-index-branch entry))))
-              (type)
-              ((string-match (rx bos (* (or "*" space)) (group (+ (any alnum "_")))) type))
-              (head (match-string 1 type))
-              ;; Dependent and polymorphic names shadow global struct names.
-              ((let ((params (jai-ts-mode-entry-parameters entry)))
-                 (not (or (assoc head params) (jai-ts-mode-call--binding params head))))))
+              (type))
     (let* ((file (jai-ts-mode-entry-file entry))
            (root (jai-ts-mode-index-module-of entry view))
            (origin (when (or root (not (equal file buffer-file-name))) (list 'inside root file))))
       (jai-ts-mode-types--nominal type origin (jai-ts-mode-types--locals entry)
-                                  (jai-ts-mode-types--local-node entry) actual))))
+                                  (jai-ts-mode-types--local-node entry) actual nil
+                                  (jai-ts-mode-entry-parameters entry)))))
 
 (defun jai-ts-mode-types--formal (entry param view)
   "Resolve PARAM's type in ENTRY's declaration scope."
@@ -522,7 +610,9 @@ If different arguments rule out every overload, retain the original set."
             (when-let* ((param (car (rassq value pairs)))
                         ((not (nth 2 param)))
                         (formal (and view (jai-ts-mode-types--formal entry param view))))
-              (if (equal actual formal) (setq matched t) (push entry conflicts))))
+              (pcase (jai-ts-mode-types--nominal-match actual formal)
+                ('t (setq matched t))
+                ('nil (push entry conflicts)))))
           (when matched (setq excluded (nconc conflicts excluded))))))
     (or (and excluded (seq-remove (lambda (e) (memq e excluded)) entries)) entries)))
 
@@ -602,28 +692,32 @@ their declaration environment."
            (when binding (jai-ts-mode-types--actual scope (cdr binding) indices))))
         ((not text) (jai-ts-mode-types--aggregate entry ns indices))))
 
-(defun jai-ts-mode-types--instantiate (entry ns text caller locals call node)
-  "Resolve struct ENTRY with argument TEXT, or a bare type when TEXT is nil.
+(defun jai-ts-mode-types--struct-instance (entry ns text caller locals call node)
+  "Bind the arguments of struct ENTRY, interpreting defaults in NS.
 A bare procedure parameter matches every specialization.  Keep its known
 fields but mask unbound names so they cannot resolve to unrelated globals."
+  (let* ((params (jai-ts-mode-entry-parameters entry))
+         (bindings
+          (cond
+           (text (jai-ts-mode-types--bindings entry (jai-ts-mode-types--type-arguments text)))
+           ((or (and node (member (treesit-node-type (treesit-node-parent node))
+                                  '("parameter" "polymorphic_type")))
+                (not (seq-every-p (lambda (p) (nth 5 p)) params)))
+            (mapcar (lambda (p) (cons (car p) :value)) params))
+           (t (jai-ts-mode-types--bindings entry nil)))))
+    (when bindings
+      (make-jai-ts-mode-types--instance
+       :origin (jai-ts-mode-types--origin entry ns)
+       :bindings bindings :caller caller :locals locals :call (and text call) :node node))))
+
+(defun jai-ts-mode-types--instantiate (entry ns text caller locals call node)
+  "Resolve struct ENTRY with argument TEXT, or a bare type when TEXT is nil."
   (when (or (numberp (jai-ts-mode-entry-line entry))
             (jai-ts-mode-types--members entry))
-    (let ((params (jai-ts-mode-entry-parameters entry)))
-      (if (not params)
-          (unless text (jai-ts-mode-types--aggregate entry ns 0))
-        (when-let* ((bindings
-                     (cond
-                      (text (jai-ts-mode-types--bindings entry (jai-ts-mode-types--type-arguments text)))
-                      ((or (and node (member (treesit-node-type (treesit-node-parent node))
-                                             '("parameter" "polymorphic_type")))
-                           (not (seq-every-p (lambda (p) (nth 5 p)) params)))
-                       (mapcar (lambda (p) (cons (car p) :value)) params))
-                      (t (jai-ts-mode-types--bindings entry nil)))))
-          (jai-ts-mode-types--aggregate
-           entry (make-jai-ts-mode-types--instance
-                  :origin (jai-ts-mode-types--origin entry ns)
-                  :bindings bindings :caller caller :locals locals :call (and text call) :node node)
-           0))))))
+    (if (not (jai-ts-mode-entry-parameters entry))
+        (unless text (jai-ts-mode-types--aggregate entry ns 0))
+      (when-let* ((instance (jai-ts-mode-types--struct-instance entry ns text caller locals call node)))
+        (jai-ts-mode-types--aggregate entry instance 0)))))
 
 (defun jai-ts-mode-types--actual (instance type indices)
   "Interpret TYPE at its application site, or in INSTANCE for a default."
@@ -632,16 +726,12 @@ fields but mask unbound names so they cannot resolve to unrelated globals."
   (unless (or (eq type :value) (and (consp type) (memq type jai-ts-mode-types--path))
               (>= (length jai-ts-mode-types--path) 24))
     (let ((jai-ts-mode-types--path (cons type jai-ts-mode-types--path)))
-      (if (consp type)
-          (jai-ts-mode-types--resolve (cadr type) instance (jai-ts-mode-types--locals (car type))
-                                      indices nil (jai-ts-mode-types--local-node (car type)))
-        (let* ((call (jai-ts-mode-types--instance-call instance))
-               (generic (and call (jai-ts-mode-call-generic (nth 0 call) (nth 1 call) type indices))))
-          (cond ((eq generic :unresolved) nil)
-                (generic (jai-ts-mode-types--argument generic (nth 2 call) (nth 3 call) (nth 1 call)))
-                (t (jai-ts-mode-types--resolve type (jai-ts-mode-types--instance-caller instance)
-                                               (jai-ts-mode-types--instance-locals instance) indices call
-                                               (jai-ts-mode-types--instance-node instance)))))))))
+      (pcase-let* ((`(,text ,namespace ,locals ,node ,call)
+                    (jai-ts-mode-types--binding-site instance type))
+                   (generic (and call (jai-ts-mode-call-generic (nth 0 call) (nth 1 call) text indices))))
+        (cond ((eq generic :unresolved) nil)
+              (generic (jai-ts-mode-types--argument generic (nth 2 call) (nth 3 call) (nth 1 call)))
+              (t (jai-ts-mode-types--resolve text namespace locals indices call node)))))))
 
 (defun jai-ts-mode-types--qualified-parts (type)
   "Reuse parsed qualifiers of TYPE within a reference scan."
@@ -764,36 +854,25 @@ NODE is the source site of the type, for imports in enclosing blocks."
                                         namespace locals call (unless (and tail (null args)) node))))))
             base)))))))
 
-(defun jai-ts-mode-types--head-name (type open)
-  "Remove alignment from TYPE's head, preserving any arguments after OPEN."
-  (replace-regexp-in-string (rx (+ (or space "\\"))) "" (substring type 0 open)))
-
 (defun jai-ts-mode-types--resolve-head (type namespace locals indices call node)
   "Resolve TYPE up to and including its first application."
-  (let* ((open (and (string-suffix-p ")" type) (string-search "(" type)))
-         (args (when open (substring type (1+ open) -1))))
-    (setq type (jai-ts-mode-types--head-name type open))
-    (when (string-match (rx bos (* "*") (group (+ (any alnum "_"))
-                                               (* "." (+ (any alnum "_")))) eos) type)
-      (let* ((names (split-string (match-string 1 type) "\\."))
-             (arg (and call (cdr names)
-                       (jai-ts-mode-call-receiver (car call) (nth 1 call) (car names))))
-             (scope (jai-ts-mode-types--type-scope (car names) namespace))
-             (actual (and (jai-ts-mode-types--instance-p scope)
-                          (assoc (car names) (jai-ts-mode-types--instance-bindings scope)))))
-        (if (and actual (null (cdr names)))
-            (unless args (jai-ts-mode-types--actual scope (cdr actual) indices))
-          (when-let* ((target
-                       (if (or arg actual)
-                           (when-let* ((base
-                                        (cond ((eq arg :unresolved) nil)
-                                              (arg (jai-ts-mode-types--argument
-                                                    arg (nth 2 call) (nth 3 call) (nth 1 call)))
-                                              (t (jai-ts-mode-types--actual scope (cdr actual) 0)))))
-                             (jai-ts-mode-types--qualified (cdr names) nil locals base))
-                         (jai-ts-mode-types--qualified names scope locals nil node))))
-            (jai-ts-mode-types--specialize (car target) (cdr target) indices args
-                                           namespace locals call node)))))))
+  (pcase (jai-ts-mode-types--type-head type namespace)
+    (`(,_ ,names ,args ,scope ,actual)
+     (let ((arg (and call (cdr names)
+                     (jai-ts-mode-call-receiver (car call) (nth 1 call) (car names)))))
+       (if (and actual (null (cdr names)))
+           (unless args (jai-ts-mode-types--actual scope (cdr actual) indices))
+         (when-let* ((target
+                      (if (or arg actual)
+                          (when-let* ((base
+                                       (cond ((eq arg :unresolved) nil)
+                                             (arg (jai-ts-mode-types--argument
+                                                   arg (nth 2 call) (nth 3 call) (nth 1 call)))
+                                             (t (jai-ts-mode-types--actual scope (cdr actual) 0)))))
+                            (jai-ts-mode-types--qualified (cdr names) nil locals base))
+                        (jai-ts-mode-types--qualified names scope locals nil node))))
+           (jai-ts-mode-types--specialize (car target) (cdr target) indices args
+                                          namespace locals call node)))))))
 
 (defun jai-ts-mode-types--iterator (node locals)
   "Return the sequence of a named or implicit element binding at NODE."
@@ -887,12 +966,13 @@ An unknown candidate contributes (nil), preventing a speculative fallback."
     (when (and (length= params 2) (jai-ts-mode-call--compatible kind (nth 3 (cadr params))))
       (let ((formal (jai-ts-mode-types--formal entry (car params) source))
             (root (jai-ts-mode-index-module-of entry source)))
-        (cond
-         ((not formal) '(nil))
-         ((or (equal actual formal)
-              ;; *[] can implicitly take the address of the container.
-              (and pointer (equal formal (cons 1 (cdr actual)))))
-          (list (and (length= returns 1) (car returns)
+        ;; *[] can implicitly take the address of the container.
+        (when (and pointer (eq 1 (car formal)))
+          (setq actual (cons 1 (cdr actual))))
+        (pcase (jai-ts-mode-types--nominal-match actual formal)
+          (:unknown '(nil))
+          ('t
+           (list (and (length= returns 1) (car returns)
                      (or (not pointer) (string-prefix-p "*" (car returns)))
                      (jai-ts-mode-types--result
                       entry (and root (cons 'module root)) node locals
