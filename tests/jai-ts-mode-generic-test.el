@@ -89,5 +89,56 @@ entries: []Entry;
           (should (equal (expand-file-name (cadr target)) (xref-file-location-file loc)))
           (should (= 2 (xref-file-location-line loc))))))))
 
+(ert-deftest jai-ts-mode-generic-named-arguments ()
+  (let ((source "K :: struct { key: int; } V :: struct { val: int; }
+Holder :: struct ($T: Type = K, $N: int = 3, U: Type = T, F := false) {
+    items: [N]U;
+}
+main :: () { "))
+    (dolist (args '("N = 5, T = V" "U=V" "T=K, 4, V, true" "K, U = V, N = 1"
+                    "U = (V), N = -1" "N = 4 + 8, T = #type V" "V, 3, /* end */"
+                    "N = max(3, 7), T = V" "V, 3, V, F = equal(\",\", \"(\")"))
+      (ert-info (args)
+        (should (equal '("val") (jai-ts-mode-inference-test
+                                (concat source "h: Holder(" args "); h.items[0].| }"))))))
+    (dolist (args '("N = 1" "F = true, N = 2" "K, 3," "N = 2, U = K, F = false"))
+      (ert-info (args)
+        (should (equal '("key") (jai-ts-mode-inference-test
+                                (concat source "h: Holder(" args "); h.items[0].| }"))))))
+    (dolist (args '("T=V, T=K" "K, T=V" "F=false, K" "X=K" "N=3, N=3"
+                    "T=K,,F=true" "T=" "N=2, T=K, 4" "t=K"))
+      (ert-info (args)
+        (should-not (jai-ts-mode-inference-test (concat source "h: Holder(" args "); h.| }")))))))
+
+(ert-deftest jai-ts-mode-generic-nested-arguments ()
+  (let ((source "K :: struct { key: int; } V :: struct { val: int; }
+Pair :: struct (T: Type, U: Type, N: int = 1) { first: T; second: U; }
+Box :: struct (T: Type) { item: T; }
+main :: () { "))
+    (dolist (expr '("h: [size_of(V)] Box(V); h[0].item"
+                    "h: [max(4, 6)]Box(T=V); h[0].item"
+                    "Box(Pair(U=V, T=K)).item.second"
+                    "Box(T=Pair(K, V, N=2)).item.second"
+                    "Pair(T=Box(V), U=K).first.item"))
+      (ert-info (expr)
+        (should (equal '("val") (jai-ts-mode-inference-test (concat source expr ".| }"))))))))
+
+(ert-deftest jai-ts-mode-generic-named-xref ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"Lib\"; N :: 7;
+Local :: struct (N: int = 2) { data: [N]int; }
+main :: () { a: M.Holder(N=3); b: Local(N=4); c :: M.Holder(N=5); d: M.Outer.Box(N=1); }")
+        ("modules/Lib.jai" . "Holder :: struct (T: Type = int,
+                  $N: int = 1) { values: [N]T; }
+Outer :: struct { Box :: struct (N: int) { values: [N]int; } }"))
+    (dolist (target '(("modules/Lib.jai" 2) ("app.jai" 2) ("modules/Lib.jai" 2)
+                      ("modules/Lib.jai" 3)))
+      (search-forward "(N=") (backward-char)
+      (let ((hits (xref-backend-definitions 'jai-ts-mode "N")))
+        (should (length= hits 1))
+        (let ((loc (xref-item-location (car hits))))
+          (should (equal (expand-file-name (car target)) (xref-file-location-file loc)))
+          (should (= (cadr target) (xref-file-location-line loc))))))))
+
 (provide 'jai-ts-mode-generic-test)
 ;;; jai-ts-mode-generic-test.el ends here

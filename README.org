@@ -145,7 +145,9 @@ the following cases.
   arguments and omit defaulted parameters. For example, =Table(K, V)=
   lets completion follow =table.entries[0].value= to =V= without evaluating
   the hash function or load factor. Type defaults resolve in the declaring
-  module and can refer to other parameters.
+  module and can refer to other parameters. Named arguments can appear
+  out of order. Use =M-.= on a label like =N= in =Holder(N = 5)= to
+  visit the corresponding struct parameter.
 
 When several return types remain possible the mode skips member suggestions.
 

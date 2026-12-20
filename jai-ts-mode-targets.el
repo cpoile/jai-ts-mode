@@ -21,6 +21,18 @@
         (let ((id (treesit-node-at pos 'jai)))
           (jai-ts-mode-index--entry (treesit-node-parent id) id buffer-file-name 'local))))))
 
+(defun jai-ts-mode-targets--struct (app locals)
+  "Resolve the qualified struct name of parameterized type APP."
+  (let ((head (treesit-node-child app 0 t)) names)
+    (while (equal (treesit-node-type head) "member_type")
+      (push (treesit-node-text (treesit-node-child-by-field-name head "member") t) names)
+      (setq head (treesit-node-child head 0 t)))
+    (when (equal (treesit-node-type head) "identifier")
+      (push (treesit-node-text head t) names)
+      (when-let* ((target (jai-ts-mode-types--qualified names nil locals nil head))
+                  ((equal (jai-ts-mode-entry-kind (car target)) "struct_declaration")))
+        (list (car target))))))
+
 (defun jai-ts-mode-targets--label (name node)
   "Resolve a label against its direct owner, never an unrelated global."
   (let* ((owner (treesit-node-parent (treesit-node-parent node)))
@@ -39,6 +51,8 @@
               (entries
                (pcase (treesit-node-type fn)
                  ("identifier" (car (jai-ts-mode-types--select (treesit-node-text fn t) fn locals)))
+                 ((guard (equal (treesit-node-type call) "parameterized_type"))
+                  (jai-ts-mode-targets--struct call locals))
                  ("member_expression"
                   (when-let* ((id (treesit-node-child-by-field-name fn "member")))
                     (jai-ts-mode-types-lookup (treesit-node-text id t) id))))))

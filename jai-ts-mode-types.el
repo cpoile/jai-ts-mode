@@ -193,34 +193,67 @@ Arguments are interpreted in the caller's scope, including outer bindings."
       (cons (car entries) namespace))))
 
 (defun jai-ts-mode-types--type-arguments (text)
-  "Split positional type arguments, keeping nested applications together."
-  (let ((start 0) (index 0) (level 0) args)
-    (while (and (<= 0 level 24) (string-match (rx (any "(),")) text index))
-      (setq index (match-end 0))
-      (pcase (aref text (1- index))
-        (?\( (cl-incf level))
-        (?\) (cl-decf level))
-        (?, (when (zerop level)
-              (push (substring text start (1- index)) args)
-              (setq start index)))))
-    (push (substring text start) args)
-    (when (and (zerop level) (not (member "" args))) (nreverse args))))
+  "Read (NAME . ARGUMENT) pairs from TEXT, or :invalid on a syntax error.
+Use plain splitting for simple positional arguments.  For richer syntax,
+parse just the argument list.  The type may come from an unopened file so
+the original syntax nodes need not exist."
+  (cond
+   ((string-blank-p text) nil)
+   ((string-match-p (rx bos (* space) (+ (any alnum "_.*[]"))
+                        (* (* space) "," (* space) (+ (any alnum "_.*[]")))
+                        (* space) (? "," (* space)) eos) text)
+    (let ((values (split-string text "," nil "[ \t\r\n]+")))
+      (when (equal (car (last values)) "") (setq values (butlast values)))
+      (mapcar (lambda (v) (cons nil v)) values)))
+   ;; A reference scan can visit the same specialization hundreds of times.
+   ;; Aggregate keys are lists.  Only argument strings use bare text keys.
+   (jai-ts-mode-types--memo
+    (or (gethash text jai-ts-mode-types--memo)
+        (puthash text (jai-ts-mode-types--parse-arguments text) jai-ts-mode-types--memo)))
+   (t (jai-ts-mode-types--parse-arguments text))))
+
+(defun jai-ts-mode-types--parse-arguments (text)
+  "Parse nontrivial struct arguments in TEXT without retaining syntax nodes."
+  (with-temp-buffer
+    (insert "x: G(" text ");")
+    (let* ((root (treesit-parser-root-node (treesit-parser-create 'jai)))
+           (decl (treesit-node-child root 0 t))
+           (type (treesit-node-child-by-field-name decl "type"))
+           (app (jai-ts-mode-index-child type "parameterized_type"))
+           (params (jai-ts-mode-index-child app "assignment_parameters")))
+      (if (or (not params) (treesit-node-check root 'has-error)
+              (/= (treesit-node-end app) (1- (point-max)))
+              ;; A context override is not another struct argument.
+              (seq-some (lambda (n) (equal (treesit-node-type n) ",,"))
+                        (treesit-node-children params)))
+          :invalid
+        (cl-loop for (name . value) in (jai-ts-mode-call--arguments app)
+                 collect (cons name (jai-ts-mode-index-type-argument value)))))))
 
 (defun jai-ts-mode-types--bindings (entry args)
   "Bind ARGS to ENTRY's struct parameters, or return nil for invalid arity.
-Value parameters consume a slot and mask unrelated names, but are never
-interpreted as types.  Defaults retain their declaration environment."
-  (catch 'invalid
-    (let (bindings)
-      (dolist (param (jai-ts-mode-entry-parameters entry))
-        (let ((name (car param)) (arg (pop args)) (default (nth 5 param)))
-          (when (or (not name) (assoc name bindings) (nth 2 param) (not (or arg default)))
-            (throw 'invalid nil))
-          (push (cons name (cond ((not (equal (nth 3 param) "Type")) :value)
-                                 (arg arg)
-                                 (t (list entry default))))
-                bindings)))
-      (unless args bindings))))
+A named argument resets the next positional slot.  Value parameters mask
+unrelated names, but are never interpreted as types.  Defaults retain
+their declaration environment."
+  (unless (eq args :invalid)
+    (catch 'invalid
+      (let* ((params (jai-ts-mode-entry-parameters entry))
+             (remaining params) supplied bindings)
+        (pcase-dolist (`(,name . ,value) args)
+          (when name (setq remaining (memq (assoc name params) params)))
+          (let ((param (pop remaining)))
+            (when (or (not param) (not value) (assq param supplied))
+              (throw 'invalid nil))
+            (push (cons param value) supplied)))
+        (dolist (param params)
+          (let ((name (car param)) (arg (cdr (assq param supplied))) (default (nth 5 param)))
+            (when (or (not name) (assoc name bindings) (nth 2 param) (not (or arg default)))
+              (throw 'invalid nil))
+            (push (cons name (cond ((not (equal (nth 3 param) "Type")) :value)
+                                   (arg arg)
+                                   (t (list entry default))))
+                  bindings)))
+        bindings))))
 
 (defun jai-ts-mode-types--instantiate (entry ns args caller locals call node)
   "Return direct fields of ENTRY with type parameters bound to ARGS."
@@ -258,34 +291,36 @@ NODE is the source site of the type, for imports in enclosing blocks."
   (when type
     (let ((jai-ts-mode-types--views (or jai-ts-mode-types--views
                                         (make-hash-table :test #'equal))))
-      (setq type (replace-regexp-in-string "[ \t\n]" "" type))
+      ;; Preserve strings, comments and token boundaries inside applications.
+      (setq type (string-trim type))
+      ;; Array bounds may themselves contain calls.
       (while (and (> indices 0)
-                  (string-match (rx bos (or (seq "[" (* (not (any "]"))) "]") "*")) type))
+                  (string-match (rx bos (or (seq "[" (* (not (any "]"))) "]") "*") (* space)) type))
         (setq type (substring type (match-end 0)) indices (1- indices)))
-      (when (string-match (rx bos (* "*") (group (+ (any alnum "_"))
-                                                 (* "." (+ (any alnum "_"))))
-                              (? "(" (group (* (any alnum "_.*[](),"))) ")") eos) type)
-        (let* ((args (match-string 2 type))
-               (names (split-string (match-string 1 type) "\\."))
-               (scope namespace) actual)
-          (while (and (jai-ts-mode-types--instance-p scope)
-                      (not (setq actual (assoc (car names) (jai-ts-mode-types--instance-bindings scope))))
-                      (not (jai-ts-mode-types--nested (car names) scope)))
-            (setq scope (jai-ts-mode-types--instance-origin scope)))
-          (if (and actual (null (cdr names)))
-              (unless args (jai-ts-mode-types--actual scope (cdr actual) indices))
-            (when-let* ((target
-                         (if actual
-                             (when-let* ((base (jai-ts-mode-types--actual scope (cdr actual) 0)))
-                               (jai-ts-mode-types--qualified (cdr names) nil locals base))
-                           (jai-ts-mode-types--qualified names scope locals nil node))))
-              (if args
-                  (when (zerop indices)
-                    (let ((values (jai-ts-mode-types--type-arguments args)))
-                      (when (or values (string-empty-p args))
-                        (jai-ts-mode-types--instantiate (car target) (cdr target) values
-                                                        namespace locals call node))))
-                (jai-ts-mode-types--aggregate (car target) (cdr target) indices)))))))))
+      (let* ((open (and (string-suffix-p ")" type) (string-search "(" type)))
+             (args (when open (substring type (1+ open) -1))))
+        (setq type (replace-regexp-in-string "[ \t\r\n]" "" (substring type 0 open)))
+        (when (string-match (rx bos (* "*") (group (+ (any alnum "_"))
+                                                   (* "." (+ (any alnum "_")))) eos) type)
+          (let* ((names (split-string (match-string 1 type) "\\."))
+                 (scope namespace) actual)
+            (while (and (jai-ts-mode-types--instance-p scope)
+                        (not (setq actual (assoc (car names) (jai-ts-mode-types--instance-bindings scope))))
+                        (not (jai-ts-mode-types--nested (car names) scope)))
+              (setq scope (jai-ts-mode-types--instance-origin scope)))
+            (if (and actual (null (cdr names)))
+                (unless args (jai-ts-mode-types--actual scope (cdr actual) indices))
+              (when-let* ((target
+                           (if actual
+                               (when-let* ((base (jai-ts-mode-types--actual scope (cdr actual) 0)))
+                                 (jai-ts-mode-types--qualified (cdr names) nil locals base))
+                             (jai-ts-mode-types--qualified names scope locals nil node))))
+                (if args
+                    (when (zerop indices)
+                      (jai-ts-mode-types--instantiate (car target) (cdr target)
+                                                      (jai-ts-mode-types--type-arguments args)
+                                                      namespace locals call node))
+                  (jai-ts-mode-types--aggregate (car target) (cdr target) indices))))))))))
 
 (defun jai-ts-mode-types--iterator (node locals)
   "Return the sequence of a named or implicit element binding at NODE."
