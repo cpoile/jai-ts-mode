@@ -66,6 +66,8 @@ needed for parsing or navigation.
   =#import,dir= path it opens the source file or directory's =module.jai=.
   On a qualified name such as =Math.Vector3= it follows the namespace
   import and nested loads. On a named argument it jumps to the parameter.
+  Both argument lists of a literal import are matched to the corresponding
+  list in =#module_parameters=. The parameters stay private to the module.
   In ~item: Item = .{count = count};~ the first =count= names a field
   and the second follows the ordinary lexical scope. Multiple plausible
   definitions appear as xref candidates.
@@ -150,8 +152,9 @@ namespace exports or known struct and enum members. =M-.= uses the same
 member information. No language server or compiler process is started.
 
 With =eldoc-mode= enabled, a call shows its signatures and highlights the
-current positional, named or variadic argument. An unambiguous signature
-can also show the comment immediately above its declaration.
+current positional, named or variadic argument. This includes callbacks
+with direct procedure types on parameters and variables. An unambiguous
+signature can also show the comment immediately above its declaration.
 
 The resolver follows concrete annotations, aliases, pointers, array elements,
 struct literals, casts, local initializers, simple destructuring of procedure
@@ -165,12 +168,21 @@ the following cases.
   visible top-level =operator []= or =operator *[]=, including a result
   that depends on a type parameter of =a=. Reads prefer =[]= and never
   use a setter. Fields created by running a metaprogram remain unavailable.
+- The SDK also supplies layouts for =Any=, typed array literals, variadic
+  array views and supported =type_info= calls. Comparisons against =OS=
+  and =CPU= offer the SDK's enum tags without choosing a build target.
+  The =context= receiver includes runtime fields and direct top-level
+  =#add_context= declarations in the current file.
 - In ~color: Color = .Red;~ the annotation supplies the enum for completion
-  and navigation. Assignments, equality comparisons and single return values
-  can also supply the expected type.
-- A =using= parameter or a local =using v;= promotes fields into the
-  current scope. The resolver honors simple =only= and =except= filters.
-  Local bindings take precedence.
+  and navigation. The resolver can also use assignments, comparisons,
+  =case= labels, flag expressions, typed arrays, named field initializers,
+  single return values and procedure arguments. For example, a parameter
+  ~zone := Zone.UTC~ makes =.LOCAL= available in calls if =Zone= declares
+  it. Competing signatures must agree on the expected type.
+- Fields of inline structs, unions and enums retain their declaration
+  locations. A =using= parameter or a local path like =using theme.panel;=
+  promotes fields into the enclosing block. The resolver honors simple
+  =only= and =except= filters. Local bindings take precedence.
 - A direct polymorphic return such as =id :: (x: $T) -> T= follows the
   argument. Explicit type arguments work in calls such as =New(V)= and
   =NewArray(5, V)[0]=.
@@ -224,7 +236,15 @@ overload. The source index does not run the Jai type checker.
 Standalone literal =#import= directives inside procedures contribute names
 to their enclosing block and nested helpers. The resolver keeps those names
 out of unrelated procedures. When multiple such imports expose a name,
-navigation can show more than one candidate.
+navigation can show more than one candidate. A local namespace alias and
+a name promoted from it keep the same module scope. For instance, in
+=make(Box(Item))=, =Box= can come from a module while =Item= comes from
+the caller.
+
+The resolver can exclude an import alias from the opposite arm of the
+same static =#if=. It can also distinguish competing aggregate declarations
+in files loaded exclusively by opposite arms of one parent. Both branches
+remain visible from the parent. The mode never evaluates the condition.
 
 The index follows literal loads and checks nearby parent directories for
 files that load the current source. Set =jai-ts-mode-entry-file= to select
@@ -321,6 +341,19 @@ the example or the declarations may need updated expectations.
 #+begin_src sh
 emacs -Q --batch -L . -l tests/sdk-round-trip.el /path/to/jai
 emacs -Q --batch -L . -l tests/sdk-round-trip.el --sdk-full /path/to/jai
+#+end_src
+
+For a broader check, run the member audit on a complete SDK. It compares
+definition locations with completion candidates at every parsed member
+use in =how_to=, =modules= and =examples=. It also checks contextual enum
+targets against declarations in =014_enum_unary_dot.jai= and
+=027_if_case.jai=. Missing tutorial checks, parse errors and disagreements
+fail the run. A use unresolved by both tools counts as =unknown=. Set
+=JAI_AUDIT_VERBOSE= to list those locations. Agreement alone cannot
+detect a shared mistake in the resolver.
+
+#+begin_src sh
+emacs -Q --batch -L . -l tests/sdk-audit.el /path/to/jai
 #+end_src
 
 To compare the experimental scanner against Tree-sitter, pass local files
