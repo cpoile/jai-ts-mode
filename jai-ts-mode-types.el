@@ -968,10 +968,18 @@ storage layout and does not specify the element type of a Jai array."
         (setq jai-ts-mode-types--context-fields (cons key (nreverse fields)))))
     (cdr jai-ts-mode-types--context-fields)))
 
+(defun jai-ts-mode-types--masked-p (name node locals)
+  "Check for a local NAME even when its binding or promotion is ambiguous."
+  (or (assoc name locals)
+      (when-let* ((node)
+                  (using (jai-ts-mode-using-members node (treesit-node-start node))))
+        (gethash name using))))
+
 (defun jai-ts-mode-types--builtin-value (node locals)
   "Resolve compiler values without evaluating a platform or running Jai."
   (let ((name (jai-ts-mode--identifier node)))
-    (unless (assoc name locals)
+    (when (and (member name '("OS" "CPU" "context"))
+               (not (jai-ts-mode-types--masked-p name node locals)))
       (pcase name
         ("OS" (jai-ts-mode-types--builtin "Operating_System_Tag"))
         ("CPU" (jai-ts-mode-types--builtin "CPU_Tag"))
@@ -1052,6 +1060,8 @@ NODE is the source site of the type, for imports in enclosing blocks."
                                         (make-hash-table :test #'equal))))
       ;; Preserve strings, comments and token boundaries inside applications.
       (setq type (string-trim type))
+      ;; Inside a procedure a variadic parameter is an array view.
+      (when (string-prefix-p ".." type) (setq type (concat "[]" (substring type 2))))
       ;; Array bounds may themselves contain calls.
       (while (and (> indices 0)
                   (string-match (rx bos (or (seq "[" (* (not (any "]"))) "]") "*") (* space)) type))
@@ -1064,6 +1074,13 @@ NODE is the source site of the type, for imports in enclosing blocks."
            (match-string 2 type) namespace locals call node))
          ((and (zerop indices) (string-match-p (rx bos (* "*" (* space)) "string" eos) type))
           (jai-ts-mode-types--builtin "Newstring"))
+         ((and (zerop indices) (string-match-p (rx bos (* "*" (* space)) "Any" eos) type)
+               ;; A generic parameter or ambiguous declaration also masks Any.
+               (let ((scope (jai-ts-mode-types--type-scope "Any" namespace)))
+                 (not (or (jai-ts-mode-types--instance-p scope)
+                          (and (null scope) (jai-ts-mode-types--masked-p "Any" node locals))
+                          (jai-ts-mode-types--lookup "Any" scope locals node)))))
+          (jai-ts-mode-types--builtin "Any_Struct"))
          (t
           (let* ((parts (jai-ts-mode-types--qualified-parts type))
                  (base (jai-ts-mode-types--resolve-head (or (car parts) type) namespace locals
@@ -1309,6 +1326,9 @@ Never use the assignment operator or guess from a unique operator name."
          (recur (field node "object") (1+ indices)))
         ((or "array_type" "pointer_type" "parameterized_type" "member_type")
          (jai-ts-mode-types--resolve (treesit-node-text node t) nil locals indices nil node))
+        ("array_literal"
+         (jai-ts-mode-types--resolve (jai-ts-mode-index-array-literal-type node)
+                                     nil locals indices nil node))
         ((or "cast_expression" "struct_literal")
          (jai-ts-mode-types--resolve (treesit-node-text (field node "type") t) nil locals indices nil node))
         ("call_expression"
@@ -1381,7 +1401,7 @@ Never use the assignment operator or guess from a unique operator name."
       (when (member (treesit-node-type node)
                     '("identifier" "string" "member_type" "parameterized_type"
                       "member_expression" "index_expression" "call_expression"
-                      "parenthesized_expression" "cast_expression" "struct_literal"))
+                      "parenthesized_expression" "cast_expression" "struct_literal" "array_literal"))
         (setq receiver node))
       (setq node (treesit-node-parent node)))
     (jai-ts-mode-index--table (car (jai-ts-mode-types--expression receiver locals 0 0)))))

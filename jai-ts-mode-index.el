@@ -288,6 +288,13 @@ separately from its generic pattern for matching read operators."
                (values (seq-filter (lambda (n) (equal (treesit-node-field-name n) "value")) children)))
           (nth (or (seq-position names id #'treesit-node-eq) 0) values))))))
 
+(defun jai-ts-mode-index-array-literal-type (literal)
+  "Return a view type for LITERAL with an explicit element type.
+Its length is immaterial for member and element lookup."
+  (when-let* ((element (treesit-node-child-by-field-name literal "type"))
+              ((not (treesit-node-check literal 'has-error))))
+    (concat "[]" (treesit-node-text element t))))
+
 (defun jai-ts-mode-index--entry-type (node id kind value)
   "Return the declared or inferred type of ID in NODE of KIND.
 VALUE is the matching initializer, or :unknown outside a source scan."
@@ -314,8 +321,10 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                    (treesit-node-text v t)))
                 ("directive_type" (treesit-node-text (jai-ts-mode-index-child v "types") t))
                 (_ (treesit-node-text (treesit-node-child-by-field-name node "type") t))))
-            (when (member (treesit-node-type v) '("struct_literal" "cast_expression"))
-              (treesit-node-text (treesit-node-child-by-field-name v "type") t))))))
+            (pcase (treesit-node-type v)
+              ("array_literal" (jai-ts-mode-index-array-literal-type v))
+              ((or "struct_literal" "cast_expression")
+               (treesit-node-text (treesit-node-child-by-field-name v "type") t)))))))
 
 (defun jai-ts-mode-index--callback (node)
   "Return a direct procedure type on NODE, including #type annotations."
@@ -618,9 +627,10 @@ When LIGHT is non-nil, omit detail fields and hydrate them on demand."
   (save-restriction
     (widen)
     (let ((jai-ts-mode-index--line (unless light (cons (point-min) 1)))
-          (context (save-excursion
-                     (goto-char (point-min))
-                     (search-forward "#add_context" nil t)))
+          (context (save-match-data
+                     (save-excursion
+                       (goto-char (point-min))
+                       (search-forward "#add_context" nil t))))
           jai-ts-mode-index--summary entries)
       (cl-labels
           ((walk-children (parent scope using)
