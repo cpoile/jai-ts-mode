@@ -1,6 +1,7 @@
 * jai-ts-mode
 A tree-sitter major mode for Emacs >= 29.1 providing syntax highlighting,
 indentation, Imenu, structural navigation, xref, completion and Eldoc for Jai.
+See [[file:CHANGELOG.org][what changed in 0.2.0]] for upgrade instructions.
 
 #+ATTR_HTML: :clear right
 [[images/example-highlighting.png]]
@@ -13,9 +14,10 @@ displayed in =font-lock-comment-face= and re-fontify automatically when toggled:
 
 ** Grammar requirement
 This mode is built for [[https://github.com/cpoile/tree-sitter-jai][cpoile/tree-sitter-jai]].
-It will *not* work properly with the original =constantitus/tree-sitter-jai=
-grammar or other forks, which use a different tree structure and lack modern
-Jai (beta 0.3.x) syntax.
+Use revision [[https://github.com/cpoile/tree-sitter-jai/commit/e037c118973ac7f9fdb724f9432cd6cec5bc5673][e037c11]] or newer for nested comments before a =#string=
+delimiter. The mode preserves indentation inside delimited strings, and
+literal quotes and comment markers stay inside the string. The original
+=constantitus/tree-sitter-jai= grammar has a different tree structure.
 
 Requires Emacs >= 29.1 with tree-sitter ABI 15 support (check with
 =M-: (treesit-library-abi-version)=).
@@ -23,6 +25,7 @@ Requires Emacs >= 29.1 with tree-sitter ABI 15 support (check with
 *** Installing the grammar
 With =treesit-install-language-grammar=:
 #+begin_src elisp
+(require 'treesit)
 (add-to-list 'treesit-language-source-alist
              '(jai "https://github.com/cpoile/tree-sitter-jai"))
 #+end_src
@@ -66,6 +69,11 @@ needed for parsing or navigation.
   In ~item: Item = .{count = count};~ the first =count= names a field
   and the second follows the ordinary lexical scope. Multiple plausible
   definitions appear as xref candidates.
+- On a custom loop, =M-.= on the =for= keyword follows a unique matching
+  =#expand= procedure for a known struct receiver. This includes loops
+  with a named expansion such as =for :custom=. Ordinary array and range
+  loops have no such jump. The mode does not run macros to determine the
+  types of generated iterator variables.
 - =M-?= (=xref-find-references=) finds uses of a local binding in its
   procedure, respecting nested scopes and shadowing. For a procedure
   parameter it can also find named arguments in callers. For these and
@@ -80,7 +88,8 @@ needed for parsing or navigation.
 
 Navigation treats alignment inside identifiers as optional. For example,
 =file\ _indices= and =file_indices= refer to the same name. The results
-preserve each spelling and its source position.
+preserve each spelling and its source position. Completion keeps existing
+alignment when you finish typing a name.
 
 By default, =jai-ts-mode-reference-prefilter= is =auto=. When at least
 128 unchecked files are on disk, the mode can use ripgrep (=rg=) to skip
@@ -165,6 +174,11 @@ the following cases.
 - A direct polymorphic return such as =id :: (x: $T) -> T= follows the
   argument. Explicit type arguments work in calls such as =New(V)= and
   =NewArray(5, V)[0]=.
+- A signature such as =unbox :: (box: Box($T)) -> T= supplies the result
+  type when the argument has a known specialization such as =Box(Item)=.
+  The mode follows distinct type variables in direct struct patterns,
+  including pointer and array results. Repeated variables and value
+  constraints can leave the result unknown.
 - For a struct like =Box :: struct (T: Type) { value: T; }=, the type
   =Box(V)= supplies the type of =value=. Nested type names resolve in
   their enclosing scope. Struct applications can mix type and value
@@ -177,6 +191,10 @@ the following cases.
   visit the corresponding struct parameter. Struct parameters also appear
   in member completion. For =table: *Table=, =M-.= on =table.Key_Type=
   visits the parameter declaration even when its concrete type is unknown.
+- A field typed as =T= on a =Box(Item)= can narrow a call to an overload
+  accepting =Item=. Overloads taking =Box(A)= and =Box(B)= can also be
+  distinguished when =A= and =B= resolve to different struct declarations.
+  Unresolved type arguments keep potentially matching overloads visible.
 - A return type such as =table.Value_Type= follows the argument at the
   call site. With =t: Table(K, V)=, completing =value.= after
   ~found, value := table_find(*t, key);~ offers the members of =V=.
@@ -198,7 +216,7 @@ the following cases.
 
 When several return types remain possible the mode skips member suggestions.
 
-Generated declarations, complex generics, custom iteration, conversions,
+Generated declarations, complex generics, iterator bindings from macros, conversions,
 conditional branches and incomplete syntax can give partial results.
 References may miss unresolved receivers and include more than one plausible
 overload. The source index does not run the Jai type checker.
@@ -259,7 +277,9 @@ then restart Emacs.
 ** Features & optional bindings
 - Defun, sexp, list, and sentence structural navigation via
   =treesit-thing-settings= on Emacs 30+, plus =jai-ts-mode--prev-defun= /
-  =jai-ts-mode--next-defun=.
+  =jai-ts-mode--next-defun=. Emacs 29 and 30 use syntax-based delimiter
+  movement. For explicit Tree-sitter list motion on Emacs 30, use the
+  =jai-list= thing with =treesit-end-of-thing= or =treesit-beginning-of-thing=.
 - Imenu for procedures (with full signatures), structs, enums, and constants.
 - Struct/declaration colon alignment via =jai-ts-mode--align-struct=.
 

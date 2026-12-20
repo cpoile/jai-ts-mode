@@ -1,10 +1,9 @@
-;;; jai-ts-mode.el --- Jai Lang Major Mode for Emacs -*- lexical-binding: t -*-
+;;; jai-ts-mode.el --- Tree-sitter major mode for Jai -*- lexical-binding: t -*-
 
-;; TODO: fix all this preamble
 ;; Author: Christopher Poile
 ;; URL: https://github.com/cpoile/jai-ts-mode
 ;; Keywords: jai languages tree-sitter
-;; Version: 0.1.0
+;; Version: 0.2.0
 ;; Package-Requires: ((emacs "29.1"))
 
 ;;; License:
@@ -33,9 +32,10 @@
 
 ;;; Commentary:
 
-;; Powered by Emacs >= 29 and tree-sitter this major mode provides
-;; syntax highlighting, indentation, imenu, and structural navigation for Jai.
-;; jai-ts-mode is built against https://github.com/cpoile/tree-sitter-jai
+;; Highlight, indent and navigate Jai using the grammar at
+;; https://github.com/cpoile/tree-sitter-jai.  Optional source tools
+;; provide xref, completion, documentation and Eldoc without a server.
+;; Set `jai-ts-mode-enable-tools' to nil to disable them.
 
 ;; Much of the structure of this code is based on valignatev's jai-mode (thank you!)
 ;; https://github.com/valignatev/jai-mode/blob/master/jai-mode.el

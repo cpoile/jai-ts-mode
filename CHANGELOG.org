@@ -1,0 +1,40 @@
+* 0.2.0
+
+** Upgrading
+
+Install all =jai-ts-mode*.el= files together and rebuild any byte-compiled
+copies. Update [[https://github.com/cpoile/tree-sitter-jai][tree-sitter-jai]] to revision =e037c11= or newer, then restart
+Emacs if it already loaded the grammar. The grammar requires a Tree-sitter
+library supporting ABI 15. Emacs 29.1 or newer is required.
+
+Source tools are enabled by default. To keep only the editing features,
+set =(setq jai-ts-mode-enable-tools nil)= before visiting Jai files.
+Use =M-x jai-ts-mode-tools-mode= to toggle the tools in one buffer.
+The package leaves your keybindings and completion frontend alone.
+
+** Navigation and editing
+
+- Use =M-.= and =M-?= for definitions and references across scopes, source
+  loads and imports. Unsaved changes in visiting buffers take precedence.
+- Follow fields, named arguments, struct parameters and custom loop
+  expansions. Resolve members of subscript results such as =a[i].field=.
+  Aligned identifiers retain their source spelling.
+- Complete local names, members, paths and imported declarations.
+  Eldoc highlights the active argument. Completion documentation includes
+  highlighted declarations and attached comments.
+- Resolve common aliases, generic arguments, overloads and dependent
+  return types. Uncertain calls can have multiple targets. The resolver
+  reads source without running a compiler, language server or metaprograms.
+- Preserve indentation in delimited strings and isolate their literal
+  contents from syntax commands.
+
+** Performance and diagnostics
+
+- An interruptible idle scan prepares the source index. Buffers can share
+  module declarations, and unopened files defer detailed parsing of
+  individual declarations until needed.
+- Large reference searches can use ripgrep as an optional prefilter.
+  The mode verifies matches and can run without ripgrep.
+- =M-x jai-ts-mode-stats= reports cache use and estimated Lisp storage.
+  The experimental fast scanner remains opt-in. See the [[file:README.org][README]] for
+  benchmarks, limitations and optional SDK tests.
