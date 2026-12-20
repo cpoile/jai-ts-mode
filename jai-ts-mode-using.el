@@ -46,24 +46,31 @@
                 (< pos (treesit-node-end parent)))))))
 
 (defun jai-ts-mode-using--receiver (decl)
-  "Resolve a simple local receiver at DECL, before any later shadowing."
+  "Resolve a local identifier or field path at DECL, before later shadowing."
   (let* ((jai-ts-mode-using--resolving t)
          (var (jai-ts-mode-index-child decl "variable_declaration"))
          (binding (or var (when-let* ((alias (jai-ts-mode-index-child decl "const_declaration"))
                                       ((jai-ts-mode-index-child alias "import")))
                             alias)))
-         (id (if binding (treesit-node-child-by-field-name binding "name")
-               (jai-ts-mode-index-child decl "identifier"))))
-    (when (and id (or (not binding)
-                      (= 1 (cl-count-if #'jai-ts-mode-declaration-name-p
-                                        (treesit-node-children binding t)))))
+         (expr (if binding (treesit-node-child-by-field-name binding "name")
+                 (or (jai-ts-mode-index-child decl "identifier")
+                     (and (equal (treesit-node-type decl) "using_statement")
+                          (jai-ts-mode-index-child decl "member_expression")))))
+         (root expr))
+    (while (and (equal (treesit-node-type root) "member_expression")
+                (treesit-node-child-by-field-name root "member"))
+      (setq root (treesit-node-child-by-field-name root "object")))
+    (when (and (equal (treesit-node-type root) "identifier")
+               (or (not binding)
+                   (= 1 (cl-count-if #'jai-ts-mode-declaration-name-p
+                                     (treesit-node-children binding t)))))
       (if (and var (not (treesit-node-child-by-field-name var "type")))
           (when-let* ((value (treesit-node-child-by-field-name var "value")))
             (jai-ts-mode-types--expression
              value (jai-ts-mode-visible-locals value (treesit-node-start value)) 0 0))
-        (let ((locals (jai-ts-mode-visible-locals id (treesit-node-end decl))))
-          (when (assoc (jai-ts-mode--identifier id) locals)
-            (jai-ts-mode-types--expression id locals 0 0)))))))
+        (let ((locals (jai-ts-mode-visible-locals root (treesit-node-end decl))))
+          (when (assoc (jai-ts-mode--identifier root) locals)
+            (jai-ts-mode-types--expression expr locals 0 0)))))))
 
 (defun jai-ts-mode-using-members (node pos)
   "Map promoted names at POS in NODE's procedure to (ENTRIES . NAMESPACE).
