@@ -140,6 +140,10 @@ the following cases.
 - With a Jai SDK, string and array members lead to their storage layouts
   in =modules/Preload.jai=. For =a: [..] Item=, =a.data[0]= retains the
   element type =Item= even though the storage layout uses a raw pointer.
+- For a variable with a declared struct type, =a[i].field= can follow a
+  visible top-level =operator []= or =operator *[]=, including a result
+  that depends on a type parameter of =a=. Reads prefer =[]= and never
+  use a setter. Fields created by running a metaprogram remain unavailable.
 - In ~color: Color = .Red;~ the annotation supplies the enum for completion
   and navigation. Assignments, equality comparisons and single return values
   can also supply the expected type.

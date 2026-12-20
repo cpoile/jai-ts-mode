@@ -372,22 +372,28 @@ formal is left unknown since its arguments could impose extra constraints."
 (defun jai-ts-mode-types--operand (node locals)
   "Identify an annotated operand without recursively inferring other calls."
   (let ((delta 0))
-    (while (member (treesit-node-type node) '("parenthesized_expression" "unary_expression"))
-      (if (equal (treesit-node-type node) "parenthesized_expression")
-          (setq node (jai-ts-mode-types--inner node))
-        (let ((op (treesit-node-text (treesit-node-child-by-field-name node "operator") t)))
-          (setq node (and (member op '("*" "<<")) (treesit-node-child-by-field-name node "operand"))
-                delta (+ delta (if (equal op "*") 1 -1))))))
+    (while (pcase (treesit-node-type node)
+             ("parenthesized_expression" (setq node (jai-ts-mode-types--inner node)))
+             ("member_expression"
+              (when (jai-ts-mode-index-child node "postfix_dereference")
+                (cl-decf delta)
+                (setq node (treesit-node-child-by-field-name node "object"))))
+             ("unary_expression"
+              (let ((op (treesit-node-text (treesit-node-child-by-field-name node "operator") t)))
+                (when (member op '("*" "<<"))
+                  (cl-incf delta (if (equal op "*") 1 -1))
+                  (setq node (treesit-node-child-by-field-name node "operand")))))))
     (when-let* ((base
                  (pcase (treesit-node-type node)
                    ("identifier"
-                    (when-let* ((id (cdr (assoc (treesit-node-text node t) locals)))
-                                (decl (treesit-node-parent id))
-                                (kind (treesit-node-type decl))
-                                ((member kind '("parameter" "variable_declaration")))
-                                (type (jai-ts-mode-index--entry-type decl id kind :unknown)))
-                      (jai-ts-mode-types--nominal type nil (jai-ts-mode-visible-locals id (treesit-node-start id))
-                                                  id t)))
+                    (when-let* ((entries (jai-ts-mode-types--lookup (treesit-node-text node t) nil locals node))
+                                ((length= entries 1))
+                                (entry (car entries))
+                                ((member (jai-ts-mode-entry-kind entry) '("parameter" "variable_declaration")))
+                                (type (jai-ts-mode-types--declared-type entry)))
+                      (jai-ts-mode-types--nominal
+                       type (jai-ts-mode-types--origin entry nil)
+                       (jai-ts-mode-types--locals entry) (jai-ts-mode-types--local-node entry) t)))
                    ((or "cast_expression" "struct_literal")
                     (jai-ts-mode-types--nominal
                      (treesit-node-text (treesit-node-child-by-field-name node "type") t)
@@ -398,7 +404,7 @@ formal is left unknown since its arguments could impose extra constraints."
 (defun jai-ts-mode-types--formal (entry param view)
   "Resolve PARAM's type in ENTRY's declaration scope."
   (when-let* (((not (eq (jai-ts-mode-entry-scope entry) 'member)))
-              (type (nth 3 param))
+              (type (or (nth 6 param) (nth 3 param)))
               ((string-match (rx bos (* (or "*" space)) (group (+ (any alnum "_")))) type))
               (head (match-string 1 type))
               (params (jai-ts-mode-entry-parameters entry))
@@ -779,6 +785,73 @@ Check locals, promotions and enclosing parameters before SHARED or the index."
                        (jai-ts-mode-types--enclosing-parameter name node))
                   (jai-ts-mode-types--lookup name nil nil node shared))))))
 
+(defun jai-ts-mode-types--result (entry namespace node locals indices depth slot)
+  "Resolve one call or read operator result in its declaring scope."
+  (let* ((result (nth (or slot 0) (jai-ts-mode-entry-returns entry)))
+         (generic (jai-ts-mode-call-generic entry node result indices)))
+    (cond
+     ((equal (jai-ts-mode-entry-kind entry) "struct_declaration")
+      (jai-ts-mode-types--resolve (treesit-node-text node t) nil locals indices nil node))
+     ((eq generic :unresolved) nil)
+     (generic (jai-ts-mode-types--argument generic locals depth node))
+     (t (jai-ts-mode-types--resolve
+         result (jai-ts-mode-types--origin entry namespace)
+         (jai-ts-mode-types--locals entry) indices
+         (and result (string-match-p (rx (any ".([")) result) (list entry node locals depth))
+         (jai-ts-mode-types--local-node entry))))))
+
+(defun jai-ts-mode-types--read-result (entry source actual kind node locals indices depth)
+  "Return a singleton result for a possible subscript overload, nil for a mismatch.
+An unknown candidate contributes (nil), preventing a speculative fallback."
+  (let* ((params (jai-ts-mode-entry-parameters entry))
+         (pointer (equal (jai-ts-mode-entry-name entry) "operator *[]"))
+         (returns (jai-ts-mode-entry-returns entry)))
+    (when (and (length= params 2) (jai-ts-mode-call--compatible kind (nth 3 (cadr params))))
+      (let ((formal (jai-ts-mode-types--formal entry (car params) source))
+            (root (jai-ts-mode-index-module-of entry source)))
+        (cond
+         ((not formal) '(nil))
+         ((or (equal actual formal)
+              ;; *[] can implicitly take the address of the container.
+              (and pointer (equal formal (cons 1 (cdr actual)))))
+          (list (and (length= returns 1)
+                     (or (not pointer) (string-prefix-p "*" (car returns)))
+                     (jai-ts-mode-types--result
+                      entry (and root (cons 'module root)) node locals
+                      (if pointer (1+ indices) indices) depth nil)))))))))
+
+(defun jai-ts-mode-types--index-read (node locals indices depth)
+  "Follow declared [] and *[] reads on a known struct operand.
+Never use the assignment operator or guess from a unique operator name."
+  (let* ((jai-ts-mode-types--overload-views (make-hash-table :test #'equal))
+         (object (treesit-node-child-by-field-name node "object"))
+         (index (treesit-node-child-by-field-name node "index")))
+    (when-let* ((object) (index) ((not (treesit-node-check node 'has-error)))
+                (actual (jai-ts-mode-types--operand object locals))
+                ((zerop (car actual))))
+      (let ((kind (jai-ts-mode-call--known-type index locals))
+            (sources (jai-ts-mode-index-operator-views node (jai-ts-mode-types--view nil)))
+            (jai-ts-mode-types--arguments (or jai-ts-mode-types--arguments
+                                              (make-hash-table :test #'equal))))
+        ;; Prefer [] even if *[] returns a different type.  A stale or
+        ;; ambiguous [] must not be mistaken for the absence of a match.
+        (catch 'resolved
+          (dolist (name jai-ts-mode-index-read-operators)
+            (let (seen results)
+              (dolist (source sources)
+                (let ((entries (jai-ts-mode-index-get name source)))
+                  (when (and entries (not (jai-ts-mode-index-hydrate-entries entries t)))
+                    (throw 'resolved nil))
+                  (dolist (entry entries)
+                    (unless (memq entry seen)
+                      (push entry seen)
+                      (setq results
+                            (append (jai-ts-mode-types--read-result
+                                     entry source actual kind node locals indices depth)
+                                    results))))))
+              (when results
+                (throw 'resolved (jai-ts-mode-types--consensus (delete-dups results)))))))))))
+
 (defun jai-ts-mode-types--expression (node locals indices depth &optional slot)
   "Return (MEMBERS . NAMESPACE) for NODE, bounding initializer recursion."
   (when (and node (< depth 24))
@@ -804,7 +877,9 @@ Check locals, promotions and enclosing parameters before SHARED or the index."
         ("parenthesized_expression"
          (jai-ts-mode-types--expression (jai-ts-mode-types--inner node) locals indices (1+ depth) slot))
         ("string" (when (zerop indices) (jai-ts-mode-types--builtin "Newstring")))
-        ("index_expression" (recur (field node "object") (1+ indices)))
+        ("index_expression"
+         (or (recur (field node "object") (1+ indices))
+             (jai-ts-mode-types--index-read node locals indices depth)))
         ("unary_expression"
          (pcase (treesit-node-text (field node "operator") t)
            ("<<" (recur (field node "operand") (1+ indices)))
@@ -823,26 +898,13 @@ Check locals, promotions and enclosing parameters before SHARED or the index."
                 ;; the same spelling for different private return types.
                 (types (delete-dups
                         (cl-loop for e in (jai-ts-mode-call-filter (car selected) node locals)
-                                 for result = (nth (or slot 0) (jai-ts-mode-entry-returns e))
-                                 for generic = (jai-ts-mode-call-generic e node result indices)
                                  ;; A void overload cannot provide a receiver.
                                  ;; A callback alias has an unknown return and
                                  ;; must prevent inference from one branch.
                                  when (or (jai-ts-mode-entry-result e)
                                           (not (equal (jai-ts-mode-entry-kind e) "procedure_declaration")))
-                                 collect (cond
-                                          ((equal (jai-ts-mode-entry-kind e) "struct_declaration")
-                                           (jai-ts-mode-types--resolve (treesit-node-text node t)
-                                                                       nil locals indices nil node))
-                                          ((eq generic :unresolved) nil)
-                                          (generic (jai-ts-mode-types--argument generic locals depth node))
-                                          (t
-                                           (jai-ts-mode-types--resolve
-                                            result (jai-ts-mode-types--origin e (cdr selected))
-                                            (jai-ts-mode-types--locals e) indices
-                                            (and result (string-match-p (rx (any ".([")) result)
-                                                 (list e node locals depth))
-                                            (jai-ts-mode-types--local-node e))))))))
+                                 collect (jai-ts-mode-types--result
+                                          e (cdr selected) node locals indices depth slot)))))
            (jai-ts-mode-types--consensus types)))
         ((or "identifier" "member_expression")
          (if-let* ((iter (jai-ts-mode-types--iterator node locals)))

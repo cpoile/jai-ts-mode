@@ -242,8 +242,9 @@ The displayed signature always uses the original source."
               (if pattern (concat "$" (treesit-node-text name t)) text)))))
 
 (defun jai-ts-mode-index--parameters (proc start)
-  "Return (NAME TEXT VARIADIC TYPE OFFSET [DEFAULT]) relative to START.
-Only struct parameters need a default for type substitution."
+  "Return (NAME TEXT VARIADIC TYPE OFFSET [DEFAULT BOUND]).
+OFFSET is relative to START.  Retain a procedure's named restriction
+separately from its generic pattern for matching read operators."
   (when-let* ((params (jai-ts-mode-index-child proc "named_parameters")))
     (cl-loop with struct = (equal (treesit-node-type proc) "struct_declaration")
              for param in (treesit-node-children params t)
@@ -251,15 +252,15 @@ Only struct parameters need a default for type substitution."
              collect (let* ((type (treesit-node-child-by-field-name param "type"))
                             (text (treesit-node-text type t))
                             (id (treesit-node-child-by-field-name param "name"))
-                            (default (and struct (jai-ts-mode-index--struct-default param text))))
+                            (default (and struct (jai-ts-mode-index--struct-default param text)))
+                            (bound (and (not struct) text (string-search "/" text)
+                                        (jai-ts-mode-index--restriction type))))
                        (cl-list* (treesit-node-text id t)
                                  (treesit-node-text param t)
                                  (and (jai-ts-mode-index-child type "varargs_type") t)
-                                 (or (and (not struct) text (string-search "/" text)
-                                          (jai-ts-mode-index--restriction type t))
-                                     text)
+                                 (if bound (jai-ts-mode-index--restriction type t) text)
                                  (and id (- (treesit-node-start id) start))
-                                 (when default (list default)))))))
+                                 (cond (default (list default)) (bound (list nil bound))))))))
 
 (defvar jai-ts-mode-index--line nil)
 (defvar jai-ts-mode-index--summary nil
@@ -517,6 +518,9 @@ Dropping stale candidates could make an ambiguous overload look unique."
                              text))))
       t))
 
+(defconst jai-ts-mode-index-read-operators '("operator []" "operator *[]")
+  "Canonical index keys for subscript reads, never identifier completions.")
+
 (defun jai-ts-mode-index--scan (file &optional parser light)
   "Collect declarations in source order, retaining no parser nodes.
 When LIGHT is non-nil, omit detail fields and hydrate them on demand."
@@ -570,10 +574,18 @@ When LIGHT is non-nil, omit detail fields and hydrate them on demand."
                             (push (jai-ts-mode-index--entry node id file scope spec using v light)
                                   entries))))))
                    ((or "procedure_declaration" "enum_declaration" "struct_declaration")
-                    (when-let* ((id (treesit-node-child-by-field-name node "name"))
-                                ((equal (treesit-node-type id) "identifier")))
-                      (push (jai-ts-mode-index--entry node id file scope nil using nil light)
-                            entries))))))))
+                    (let ((id (treesit-node-child-by-field-name node "name")))
+                      (pcase (treesit-node-type id)
+                        ("identifier"
+                         (push (jai-ts-mode-index--entry node id file scope nil using nil light) entries))
+                        ("operator_name"
+                         ;; Operator names have no identifier to hydrate later.
+                         (when-let* ((token (treesit-node-child id -1))
+                                     (name (concat "operator " (treesit-node-type token)))
+                                     ((member name jai-ts-mode-index-read-operators))
+                                     (entry (jai-ts-mode-index--entry node id file scope nil using)))
+                           (setf (jai-ts-mode-entry-name entry) name)
+                           (push entry entries)))))))))))
         (walk-children (if parser (treesit-parser-root-node parser)
                          (treesit-buffer-root-node 'jai))
                        'export nil))
@@ -1590,6 +1602,13 @@ Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
                (or (gethash name (jai-ts-mode-index--base-public base))
                    (gethash name (jai-ts-mode-index--base-imports base)))))))
 
+(defun jai-ts-mode-index-operator-views (node view)
+  "Collect visible overloads across block, application and import scopes.
+An unrelated application operator should not hide an imported one."
+  (delq nil (list (jai-ts-mode-index-local-imports node) view
+                  (and (jai-ts-mode-index--view-p view)
+                       (jai-ts-mode-index--base-imports (jai-ts-mode-index--view-base view))))))
+
 (defsubst jai-ts-mode-index--bucket-key (char)
   "Map CHAR to a case-insensitive bucket index in 0..128."
   (cond ((and (>= char ?A) (<= char ?Z)) (+ char 32))
@@ -1612,6 +1631,9 @@ Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
                      (let ((idx (jai-ts-mode-index--bucket-key (aref name 0))))
                        (push name (aref buckets idx)))))
                  public)
+        (dolist (op jai-ts-mode-index-read-operators)
+          (when (or (gethash op imports) (gethash op public))
+            (aset buckets ?o (delete op (aref buckets ?o)))))
         (setf (jai-ts-mode-index--base-buckets base) buckets))))
 
 (defun jai-ts-mode-index--bucket-names (view first-char locals)
@@ -1627,7 +1649,8 @@ Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
     (when (> (hash-table-count overlay) 0)
       (maphash (lambda (name values)
                  (when (and (> (length name) 0)
-                            (= (jai-ts-mode-index--bucket-key (aref name 0)) key))
+                            (= (jai-ts-mode-index--bucket-key (aref name 0)) key)
+                            (not (member name jai-ts-mode-index-read-operators)))
                    (cond ((not values) (setq removed t))
                          ((not (or (gethash name imports) (gethash name public)))
                           (push name names)))))
@@ -1670,10 +1693,15 @@ table's canonicalization map as the key for case-insensitive matches."
     (nconc (all-completions "" (jai-ts-mode-index--add-locals view locals nil))
            (copy-sequence matches))))
 
+(defun jai-ts-mode-index--identifiers (view names)
+  "Exclude subscript operators from NAMES without walking unrelated views."
+  (dolist (op jai-ts-mode-index-read-operators names)
+    (when (jai-ts-mode-index-get op view) (setq names (remove op names)))))
+
 (defun jai-ts-mode-index-completion-table (view locals)
   "Return a completion table for VIEW and LOCALS, or nil if no names exist."
   (if (hash-table-p view)
-      (jai-ts-mode-index--add-locals view locals (hash-table-keys view))
+      (jai-ts-mode-index--add-locals view locals (jai-ts-mode-index-names view))
     (let ((base (jai-ts-mode-index--view-base view)))
       ;; Verify that the overlay did not remove every name.
       (when (or locals
@@ -1701,7 +1729,7 @@ table's canonicalization map as the key for case-insensitive matches."
 
 (defun jai-ts-mode-index-names (view)
   "Return unique visible names.  Treat the returned list as read-only."
-  (if (hash-table-p view) (hash-table-keys view)
+  (if (hash-table-p view) (jai-ts-mode-index--identifiers view (hash-table-keys view))
     (let* ((base (jai-ts-mode-index--view-base view))
            (public (jai-ts-mode-index--base-public base))
            (imports (jai-ts-mode-index--base-imports base))
@@ -1712,11 +1740,15 @@ table's canonicalization map as the key for case-insensitive matches."
                               (maphash (lambda (name _)
                                          (unless (gethash name imports) (push name all)))
                                        public)
-                              all))))
+                              (dolist (op jai-ts-mode-index-read-operators all)
+                                (when (or (gethash op imports) (gethash op public))
+                                  (setq all (delete op all))))))))
            removed)
       (maphash (lambda (name values)
                  (cond ((not values) (setq removed t))
-                       ((not (or (gethash name imports) (gethash name public))) (push name names))))
+                       ((not (or (gethash name imports) (gethash name public)
+                                 (member name jai-ts-mode-index-read-operators)))
+                        (push name names))))
                overlay)
       (if removed (cl-remove-if-not (lambda (n) (gethash n overlay t)) names) names))))
 

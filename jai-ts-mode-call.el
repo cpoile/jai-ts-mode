@@ -5,14 +5,17 @@
 
 (defun jai-ts-mode-call--arguments (call)
   "Read (NAME . EXPRESSION) pairs from CALL, ignoring comments."
-  (when-let* ((args (jai-ts-mode-index-child call "assignment_parameters")))
-    (cl-loop for arg in (treesit-node-children args)
-             until (equal (treesit-node-type arg) ",,")
-             when (and (treesit-node-check arg 'named) (not (treesit-node-check arg 'extra)))
-             collect (if (equal (treesit-node-type arg) "field_initializer")
-                         (cons (treesit-node-text (treesit-node-child-by-field-name arg "name") t)
-                               (treesit-node-child-by-field-name arg "value"))
-                       (cons nil arg)))))
+  (if (equal (treesit-node-type call) "index_expression")
+      (list (cons nil (treesit-node-child-by-field-name call "object"))
+            (cons nil (treesit-node-child-by-field-name call "index")))
+    (when-let* ((args (jai-ts-mode-index-child call "assignment_parameters")))
+      (cl-loop for arg in (treesit-node-children args)
+               until (equal (treesit-node-type arg) ",,")
+               when (and (treesit-node-check arg 'named) (not (treesit-node-check arg 'extra)))
+               collect (if (equal (treesit-node-type arg) "field_initializer")
+                           (cons (treesit-node-text (treesit-node-child-by-field-name arg "name") t)
+                                 (treesit-node-child-by-field-name arg "value"))
+                         (cons nil arg))))))
 
 (defun jai-ts-mode-call--match (params args)
   "Map ARGS to PARAMS or return :invalid for unknown or repeated arguments.
@@ -129,7 +132,12 @@ up such a variable as a global."
                    (if (eq (cdr binding) :type)
                        (when-let* ((type (jai-ts-mode-index-type-argument value)))
                          (cons type (- indices consumed)))
-                     (cons value (+ (- indices consumed) (cdr binding))))))
+                     ;; A subscript may take the address of its receiver
+                     ;; implicitly.  The actual operand is still a value.
+                     (let ((implicit (and (eq (car binding) (car params))
+                                          (= (cdr binding) 1)
+                                          (equal (treesit-node-type call) "index_expression"))))
+                       (cons value (+ (- indices consumed) (if implicit 0 (cdr binding))))))))
             :unresolved)))))
 
 (defun jai-ts-mode-call-receiver (entry call name)
