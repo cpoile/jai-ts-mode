@@ -891,17 +891,21 @@ Return the first application and following (NAME . ARGUMENT-TEXT) pairs."
         (when first (cons (treesit-node-text first t) rest))))))
 
 (defun jai-ts-mode-types--builtin (layout &optional element namespace locals call node)
-  "Read LAYOUT from Preload, never from a shadowing application declaration.
+  "Read LAYOUT from the SDK, never from a shadowing application declaration.
 Keep ELEMENT in its original scope.  The SDK's data pointer describes the
 storage layout and does not specify the element type of a Jai array."
   (when-let* ((sdk (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))
-              (file (expand-file-name "modules/Preload.jai" sdk))
+              (file (expand-file-name (if (equal layout "Context_Base")
+                                          "modules/Runtime_Support.jai"
+                                        "modules/Preload.jai") sdk))
               ((not (file-remote-p file)))
               (module (cons 'module file))
               (entries (jai-ts-mode-types--lookup layout module nil))
               ((length= entries 1))
               (entry (car entries))
-              ((equal (jai-ts-mode-entry-kind entry) "struct_declaration"))
+              ((equal (jai-ts-mode-entry-kind entry)
+                      (if (member layout '("Operating_System_Tag" "CPU_Tag"))
+                          "enum_declaration" "struct_declaration")))
               (members (jai-ts-mode-types--members entry)))
     (if element
         (cons members (make-jai-ts-mode-types--instance
@@ -909,6 +913,46 @@ storage layout and does not specify the element type of a Jai array."
                        :locals locals :call call :node node))
       ;; Type_Info_Struct and its siblings promote Type_Info through #as.
       (jai-ts-mode-types--aggregate entry module 0))))
+
+(defvar-local jai-ts-mode-types--context-fields nil
+  "Local #add_context declarations at a specific buffer revision.")
+
+(defun jai-ts-mode-types--context-additions ()
+  "Read direct top-level #add_context fields without retaining parser nodes."
+  (let ((key (list (buffer-chars-modified-tick) buffer-file-name (point-min) (point-max))))
+    (unless (equal key (car jai-ts-mode-types--context-fields))
+      (let ((case-fold-search nil) fields)
+        (save-excursion
+          (goto-char (point-min))
+          (while (search-forward "#add_context" nil t)
+            (let* ((token (treesit-node-at (1- (point)) 'jai))
+                   (decl (treesit-node-parent token)))
+              (when (and (equal (treesit-node-type token) "compiler_directive")
+                         (equal (treesit-node-text token t) "#add_context")
+                         (member (treesit-node-type decl) '("variable_declaration" "const_declaration"))
+                         (equal (treesit-node-type (treesit-node-parent decl)) "source_file"))
+                (dolist (id (treesit-node-children decl t))
+                  (when (jai-ts-mode-declaration-name-p id)
+                    (push (jai-ts-mode-index--entry decl id buffer-file-name 'member) fields)))))))
+        (setq jai-ts-mode-types--context-fields (cons key (nreverse fields)))))
+    (cdr jai-ts-mode-types--context-fields)))
+
+(defun jai-ts-mode-types--builtin-value (node locals)
+  "Resolve compiler values without evaluating a platform or running Jai."
+  (let ((name (jai-ts-mode--identifier node)))
+    (unless (assoc name locals)
+      (pcase name
+        ("OS" (jai-ts-mode-types--builtin "Operating_System_Tag"))
+        ("CPU" (jai-ts-mode-types--builtin "CPU_Tag"))
+        ("context"
+         (let ((base (jai-ts-mode-types--builtin "Context_Base"))
+               (added (jai-ts-mode-types--context-additions)))
+           ;; Runtime fields and source extensions retain distinct type scopes.
+           (cond ((not added) base)
+                 ((not base) (list added))
+                 (t (cons (append added (car base))
+                          (make-jai-ts-mode-types--instance
+                           :promotions (mapcar (lambda (e) (cons e (cdr base))) (car base))))))))))))
 
 (defun jai-ts-mode-types--type-info (call locals select)
   "Resolve an unshadowed type_info CALL using the named type's Preload layout.
@@ -1268,7 +1312,9 @@ Never use the assignment operator or guess from a unique operator name."
                         (entry (and (length= entries 1) (car entries)))
                         (array (and entry (equal (jai-ts-mode-entry-name entry) "data")
                                     (jai-ts-mode-types--origin entry ns))))
-             (when entry
+             (if (not entry)
+                 (when (and (null entries) (zerop indices) (equal (treesit-node-type node) "identifier"))
+                   (jai-ts-mode-types--builtin-value node locals))
                (cond
                 ((and (jai-ts-mode-types--instance-p array)
                       (jai-ts-mode-types--instance-element array))
