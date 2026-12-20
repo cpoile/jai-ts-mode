@@ -40,6 +40,25 @@
     (should-not (memq #'jai-ts-mode-completion-at-point completion-at-point-functions))
     (should-not (memq #'jai-ts-mode-xref-backend xref-backend-functions))))
 
+(ert-deftest jai-ts-mode-tools-inactive-callback ()
+  (with-temp-buffer
+    (insert "foo :: 1; main :: () { fo; }")
+    (jai-ts-mode)
+    (search-backward "fo;") (forward-char 2)
+    (let ((doc (plist-get (nthcdr 3 (jai-ts-mode-completion-at-point)) :company-doc-buffer)))
+      (should (funcall doc "foo"))
+      (insert "o")
+      (jai-ts-mode-tools-mode -1)
+      (should-not (funcall doc "foo"))
+      (should-not jai-ts-mode-index--snapshots)
+      (should-not (memq #'jai-ts-mode-index--changed after-change-functions)))))
+
+(ert-deftest jai-ts-mode-tools-no-parser ()
+  (with-temp-buffer
+    (should-error (jai-ts-mode-tools-mode 1) :type 'user-error)
+    (should-not jai-ts-mode-tools-mode)
+    (should-not (memq #'jai-ts-mode-completion-at-point completion-at-point-functions))))
+
 (ert-deftest jai-ts-mode-doc-later-local ()
   (with-temp-buffer
     (insert "main :: (formal: int) { ru; run :: (x: int) {} }")

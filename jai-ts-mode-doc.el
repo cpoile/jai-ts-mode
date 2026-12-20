@@ -134,7 +134,9 @@ After an edit, resolve at prefix START instead of reusing old declarations."
         (positions (mapcar (lambda (b) (cons (car b) (and (cdr b) (treesit-node-start (cdr b)))))
                            locals)))
     (lambda (name)
-      (when (buffer-live-p source)
+      (when (and (buffer-live-p source)
+                 (buffer-local-value 'jai-ts-mode-tools-mode source)
+                 (jai-ts-mode--parser source))
         (with-current-buffer source
           (save-restriction
             (widen)
@@ -142,8 +144,7 @@ After an edit, resolve at prefix START instead of reusing old declarations."
                    (entries
                     (cond
                      ((/= tick (buffer-chars-modified-tick))
-                      (and prefix (jai-ts-mode--parser)
-                           (jai-ts-mode-doc--refresh name prefix)))
+                      (and prefix (jai-ts-mode-doc--refresh name prefix)))
                      ((not binding) (jai-ts-mode-index-get name table))
                      ((cdr binding)
                       (let ((id (treesit-node-at (cdr binding) 'jai)))

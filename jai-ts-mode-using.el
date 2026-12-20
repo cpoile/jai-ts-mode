@@ -5,7 +5,7 @@
 (require 'jai-ts-mode-index)
 
 (declare-function jai-ts-mode-types--expression "jai-ts-mode-types" (node locals indices depth &optional slot))
-(declare-function jai-ts-mode-types--nested-scope "jai-ts-mode-types" (base))
+(declare-function jai-ts-mode-types--nested-scope "jai-ts-mode-types" (base &optional mode))
 
 (defvar jai-ts-mode-using--query
   (treesit-query-compile

@@ -31,6 +31,7 @@ Use `jai-ts-mode-tools-mode' to toggle them in the current buffer."
     (let ((report (jai-ts-mode-stats-report)))
       (with-help-window "*Jai Source Statistics*" (princ report)))))
 
+(declare-function jai-ts-mode--parser "jai-ts-mode-scope" (&optional buffer))
 (declare-function jai-ts-mode-index-warm "jai-ts-mode-index" ())
 (declare-function jai-ts-mode-index-stop "jai-ts-mode-index" ())
 (declare-function jai-ts-mode-completion-at-point "jai-ts-mode-completion" ())
@@ -46,6 +47,11 @@ Use `jai-ts-mode-tools-mode' to toggle them in the current buffer."
   (when (featurep 'jai-ts-mode-index) (jai-ts-mode-index-stop))
   (when jai-ts-mode-tools-mode
     (let ((load-path (cons jai-ts-mode-tools--directory load-path)))
+      (when (or jai-ts-mode-enable-xref jai-ts-mode-enable-completion jai-ts-mode-enable-eldoc)
+        (require 'jai-ts-mode-scope)
+        (unless (jai-ts-mode--parser)
+          (setq jai-ts-mode-tools-mode nil)
+          (user-error "Jai source tools require a Jai parser in this buffer")))
       (when jai-ts-mode-enable-xref
         (require 'jai-ts-mode-xref)
         (add-hook 'xref-backend-functions #'jai-ts-mode-xref-backend nil t))
