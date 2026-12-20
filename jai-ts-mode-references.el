@@ -140,6 +140,9 @@ Keep only one search, and never retain a source buffer or parser.")
                       (and c (or (= c ?_) (<= ?a c ?z) (<= ?A c ?Z)))))
           (throw 'found (or pattern t)))))))
 
+(defvar jai-ts-mode-references--parser nil
+  "Scratch buffer with a single parser, owned by the active search.")
+
 (defun jai-ts-mode-references--scan (file name targets graph shared escaped scratch misses)
   "Check FILE without running file-local variables, hooks or a language server."
   (let* ((sdk jai-ts-mode-jai-directory) (roots jai-ts-mode-module-path)
@@ -159,10 +162,11 @@ Keep only one search, and never retain a source buffer or parser.")
         (let ((candidate (jai-ts-mode-references--candidate name escaped)))
           (if (not candidate)
               (progn (unless source (puthash file version misses)) nil)
-            ;; Only hits need a parser and independent per-file lookup state.
-            (with-temp-buffer
+            ;; Reuse the parser but never borrow another file's local state.
+            (with-current-buffer jai-ts-mode-references--parser
+              (erase-buffer)
               (insert-buffer-substring scratch)
-              (treesit-parser-create 'jai)
+              (unless (treesit-parser-list) (treesit-parser-create 'jai))
               (let ((buffer-file-name file)
                     (default-directory (file-name-directory file))
                     (jai-ts-mode-jai-directory sdk) (jai-ts-mode-module-path roots)
@@ -171,7 +175,8 @@ Keep only one search, and never retain a source buffer or parser.")
                     (jai-ts-mode-references--shared shared)
                     (jai-ts-mode-cache--transient t)
                     (jai-ts-mode-index-typing t))
-                (jai-ts-mode-references--matches name targets (and (stringp candidate) candidate))))))))))
+                (prog1 (jai-ts-mode-references--matches name targets (and (stringp candidate) candidate))
+                  (jai-ts-mode-index-stop))))))))))
 
 (defun jai-ts-mode-references--unique (groups)
   "Merge reference GROUPS, reporting one hit per physical source location.
@@ -233,19 +238,22 @@ Scan each spelling first, as relative imports can resolve differently."
                                              entries)
                                    'private 'shared)
                           members))
-               (let ((scratch (generate-new-buffer " *jai-reference-scan*" t)))
+               (let ((scratch (generate-new-buffer " *jai-reference-scan*" t))
+                     (jai-ts-mode-references--parser (generate-new-buffer " *jai-reference-parse*" t)))
                  (unwind-protect
-                     (dolist (file (jai-ts-mode-references--files graph project))
-                       (let ((kind (gethash file members)))
-                         (when (and (eq kind 'shared) (not shared))
-                           ;; No file owns the common view, so exclude all file-private names.
-                           (let ((buffer-file-name nil))
-                             (setq shared (jai-ts-mode-index--overlay
-                                           (jai-ts-mode-index--dependencies nil) nil))))
-                         (push (jai-ts-mode-references--scan
-                                file name targets (and kind graph) (and (eq kind 'shared) shared)
-                                escaped scratch misses)
-                               hits)))
+                     (jai-ts-mode-index--with-scratch
+                      (dolist (file (jai-ts-mode-references--files graph project))
+                        (let ((kind (gethash file members)))
+                          (when (and (eq kind 'shared) (not shared))
+                            ;; No file owns the common view, so exclude all file-private names.
+                            (let ((buffer-file-name nil))
+                              (setq shared (jai-ts-mode-index--overlay
+                                            (jai-ts-mode-index--dependencies nil) nil))))
+                          (push (jai-ts-mode-references--scan
+                                 file name targets (and kind graph) (and (eq kind 'shared) shared)
+                                 escaped scratch misses)
+                                hits))))
+                   (kill-buffer jai-ts-mode-references--parser)
                    (kill-buffer scratch)))
                (let ((results (jai-ts-mode-references--unique (nreverse hits))))
                  ;; Without a project the graph cannot find external importers.
