@@ -35,6 +35,22 @@
                (equal (jai-ts-mode-entry-kind (car entries)) "struct_declaration"))
       entries)))
 
+(defun jai-ts-mode-targets-call (call locals &optional partial shared)
+  "Resolve CALL against LOCALS, returning hydrated candidates.
+PARTIAL retains signatures with required arguments still to enter.
+SHARED is an optional lookup table from a reference search."
+  (let* ((fn (treesit-node-child-by-field-name call "function"))
+         (entries
+          (pcase (treesit-node-type fn)
+            ("identifier"
+             (car (jai-ts-mode-types--select (jai-ts-mode--identifier fn) fn locals shared)))
+            ("member_expression"
+             (when-let* ((id (treesit-node-child-by-field-name fn "member")))
+               (jai-ts-mode-types-lookup (jai-ts-mode--identifier id) id)))
+            ((guard (equal (treesit-node-type call) "parameterized_type"))
+             (jai-ts-mode-targets--struct call locals)))))
+    (jai-ts-mode-call-filter entries call locals (not partial))))
+
 (defun jai-ts-mode-targets--label (name node)
   "Resolve a label against its direct owner, never an unrelated global."
   (let* ((owner (treesit-node-parent (treesit-node-parent node)))
@@ -48,20 +64,12 @@
                             (jai-ts-mode-types--expression owner locals 0 0)
                           (jai-ts-mode-context-expected owner locals)))))
       ("assignment_parameters"
-       (let* ((call (treesit-node-parent owner))
-              (fn (treesit-node-child-by-field-name call "function"))
-              (entries
-               (pcase (treesit-node-type fn)
-                 ("identifier" (car (jai-ts-mode-types--select (jai-ts-mode--identifier fn) fn locals)))
-                 ((guard (equal (treesit-node-type call) "parameterized_type"))
-                  (jai-ts-mode-targets--struct call locals))
-                 ("member_expression"
-                  (when-let* ((id (treesit-node-child-by-field-name fn "member")))
-                    (jai-ts-mode-types-lookup (jai-ts-mode--identifier id) id))))))
-         (cl-loop for e in (jai-ts-mode-index-hydrate-entries
-                            (jai-ts-mode-call-filter entries call locals t))
-                  for param = (jai-ts-mode-targets--parameter e name)
-                  when param collect param))))))
+       (let ((call (treesit-node-parent owner)))
+         (if (equal (treesit-node-type call) "import")
+             (jai-ts-mode-index-import-parameters call owner name)
+           (cl-loop for e in (jai-ts-mode-targets-call call locals)
+                    for param = (jai-ts-mode-targets--parameter e name)
+                    when param collect param)))))))
 
 (defun jai-ts-mode-targets-binding (name node)
   "Find the lexical binding of NAME at NODE unless syntax selects a member."
@@ -96,12 +104,13 @@ SHARED is a common table for unqualified names in a reference search."
     (list (jai-ts-mode-index--entry (treesit-node-parent node) node buffer-file-name 'local)))
    (t
     (let* ((member (and node (equal (treesit-node-field-name node) "member")))
-           (fn (if member (treesit-node-parent node) node))
-           (entries (jai-ts-mode-types-lookup name node shared)))
-      (if (and (cdr entries) fn (equal (treesit-node-field-name fn) "function"))
-          (jai-ts-mode-call-filter entries (treesit-node-parent fn)
-                                   (jai-ts-mode-visible-locals node (treesit-node-start node)) t)
-        entries)))))
+           (fn (if member (treesit-node-parent node) node)))
+      (if (and fn (equal (treesit-node-field-name fn) "function")
+               (equal (treesit-node-type (treesit-node-parent fn)) "call_expression"))
+          (jai-ts-mode-targets-call (treesit-node-parent fn)
+                                    (jai-ts-mode-visible-locals node (treesit-node-start node))
+                                    nil shared)
+        (jai-ts-mode-types-lookup name node shared))))))
 
 (provide 'jai-ts-mode-targets)
 ;;; jai-ts-mode-targets.el ends here

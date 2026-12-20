@@ -43,11 +43,14 @@ private :: 1;")
       (should (equal (mapcar #'jai-ts-mode-entry-name entries) '("run" "limit" "private")))
       (should (equal (mapcar #'jai-ts-mode-entry-scope entries) '(module module file)))
       (should (eq :fallback (jai-ts-mode-index--fast-scan "test.jai")))))
-  (with-temp-buffer
-    (insert "#module_parameters(FLAG := true, debug: bool)(size: int = 256);")
-    (let ((fast (jai-ts-mode-index--fast-scan "test.jai")))
-      (should (equal fast (jai-ts-mode-index--scan "test.jai" (treesit-parser-create 'jai) t)))
-      (should (equal (mapcar #'jai-ts-mode-entry-name fast) '("FLAG" "debug" "size"))))))
+  (dolist (source '("#module_parameters(FLAG := true, debug: bool)(size: int = 256);"
+                    "#module_parameters()(FLAG := true, debug: bool, size: int = 256);"
+                    "#program_parameters(FLAG := true, debug: bool, size: int = 256);"))
+    (with-temp-buffer
+      (insert source)
+      (let ((fast (jai-ts-mode-index--fast-scan "test.jai")))
+        (should (equal fast (jai-ts-mode-index--scan "test.jai" (treesit-parser-create 'jai) t)))
+        (should (equal (mapcar #'jai-ts-mode-entry-name fast) '("FLAG" "debug" "size")))))))
 
 (provide 'jai-ts-mode-module-parameters-test)
 ;;; jai-ts-mode-module-parameters-test.el ends here

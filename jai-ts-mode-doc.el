@@ -52,19 +52,41 @@ signature.  Never run mode hooks or start source tools for a snippet."
     (if (or (null body) (string-empty-p body)) code
       (concat code "\n\n" body))))
 
-(defun jai-ts-mode-doc-signature (entry &optional index named)
-  "Format ENTRY, highlighting the argument selected by INDEX or NAMED."
+(defun jai-ts-mode-doc-callable-p (entry)
+  "Whether hydrated ENTRY has an explicit procedure signature."
+  (or (equal (jai-ts-mode-entry-kind entry) "procedure_declaration")
+      (and (member (jai-ts-mode-entry-kind entry) '("parameter" "variable_declaration"))
+           (or (jai-ts-mode-entry-parameters entry) (jai-ts-mode-entry-result entry)
+               ;; A callback with no parameters or result has no other
+               ;; signature metadata.  Verify that it isn't a grouped type.
+               (and (jai-ts-mode-entry-type entry)
+                    (string-match-p (rx bos (or "(" "#type")) (jai-ts-mode-entry-type entry))
+                    (jai-ts-mode-index--read-source
+                     entry (lambda ()
+                             (jai-ts-mode-index--callback
+                              (treesit-node-parent (treesit-node-at (jai-ts-mode-entry-pos entry) 'jai))))))))))
+
+(defun jai-ts-mode-doc-signature (entry &optional index named previous)
+  "Format ENTRY, highlighting the argument selected by INDEX or NAMED.
+PREVIOUS holds argument labels in call order, for positional arguments
+following named ones."
   (when (jai-ts-mode-index-hydrate entry)
     (let* ((params (jai-ts-mode-entry-parameters entry))
            (vararg (seq-position params t (lambda (p _) (nth 2 p))))
-           (active (cond ((null index) nil) (named (assoc named params))
+           (active (cond ((null index) nil)
+                         (previous
+                          (let ((pairs (jai-ts-mode-call--match
+                                        params (append previous (list (cons named t))))))
+                            (unless (eq pairs :invalid) (caar (last pairs)))))
+                         (named (assoc named params))
                          ((and vararg (>= index vararg)) (nth vararg params))
                          (t (nth index params))))
            (result (jai-ts-mode-entry-result entry))
-           (head (concat (jai-ts-mode-entry-name entry) " :: ("))
+           (procedure (equal (jai-ts-mode-entry-kind entry) "procedure_declaration"))
+           (head (concat (jai-ts-mode-entry-name entry) (if procedure " :: (" ": (")))
            (code (concat head (mapconcat #'cadr params ", ") ")"
                          (when result (concat " -> " result))))
-           (text (jai-ts-mode-doc--fontify code t)))
+           (text (jai-ts-mode-doc--fontify code procedure)))
       (if (not active) text
         ;; The active argument changes independently of the cached syntax.
         (let ((start (+ (length head)
@@ -78,7 +100,7 @@ signature.  Never run mode hooks or start source tools for a snippet."
 (defun jai-ts-mode-doc--format (entry)
   "Format a hydrated ENTRY for documentation."
   (let* ((file (jai-ts-mode-entry-file entry))
-         (code (if (equal (jai-ts-mode-entry-kind entry) "procedure_declaration")
+         (code (if (jai-ts-mode-doc-callable-p entry)
                    (jai-ts-mode-doc-signature entry)
                  (jai-ts-mode-doc--fontify
                   (or (jai-ts-mode-entry-display entry)

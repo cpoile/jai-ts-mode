@@ -317,6 +317,13 @@ VALUE is the matching initializer, or :unknown outside a source scan."
             (when (member (treesit-node-type v) '("struct_literal" "cast_expression"))
               (treesit-node-text (treesit-node-child-by-field-name v "type") t))))))
 
+(defun jai-ts-mode-index--callback (node)
+  "Return a direct procedure type on NODE, including #type annotations."
+  (let* ((type (treesit-node-child-by-field-name node "type"))
+         (directive (jai-ts-mode-index-child type "directive_type"))
+         (inner (if directive (jai-ts-mode-index-child directive "types") type)))
+    (jai-ts-mode-index-child (jai-ts-mode-index-child inner "procedure_type") "procedure")))
+
 (cl-defun jai-ts-mode-index--populate-entry (entry node id &optional (value :unknown))
   "Fill detail fields of ENTRY from AST NODE and optional identifier ID."
   (save-excursion
@@ -345,7 +352,11 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                                        (buffer-substring-no-properties start end))))))
            (type (unless (or proc (equal kind "struct_declaration"))
                    (jai-ts-mode-index--entry-type node id kind value)))
-           (parameters (cond (proc (jai-ts-mode-index--parameters proc (point)))
+           (callback (and type (member kind '("parameter" "variable_declaration"))
+                          (string-match-p (rx bos (or "(" "#type")) type)
+                          (jai-ts-mode-index--callback node)))
+           (parameters (cond ((or proc callback)
+                              (jai-ts-mode-index--parameters (or proc callback) (point)))
                              ((equal kind "struct_declaration")
                               (jai-ts-mode-index--parameters node (point)))))
            (returns (when result
@@ -357,7 +368,14 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                                ;; An inferred named return still occupies its slot.
                                when (or rtype (equal (treesit-node-type part) "named_return"))
                                collect (and rtype (treesit-node-text rtype t)))))
-           (result-text (and result (treesit-node-text result t)))
+           ;; A callback's result may span several adjacent result fields.
+           (result-text
+            (if callback
+                (when-let* ((first (treesit-node-child-by-field-name callback "result")))
+                  (let* ((modifier (jai-ts-mode-index-child callback "procedure_modifier"))
+                         (end (if modifier (treesit-node-start modifier) (treesit-node-end callback))))
+                    (string-trim-right (buffer-substring-no-properties (treesit-node-start first) end))))
+              (and result (treesit-node-text result t))))
            (doc (jai-ts-mode-index--doc
                  (if (equal kind "variable_declaration")
                      (jai-ts-mode--field-statement node) node))))
@@ -480,6 +498,63 @@ For other modes, parse a temporary copy without changing BUFFER."
   (when (and entry (eq :unknown (jai-ts-mode-entry-line entry)))
     (jai-ts-mode-index--hydrate-group (list entry)))
   (and entry (numberp (jai-ts-mode-entry-line entry)) entry))
+
+(defun jai-ts-mode-index--forwarding-load-p (entry)
+  "Return non-nil if ENTRY is the only statement, a standalone #load."
+  ;; An empty parameter list or a conditional around the load can leave
+  ;; only one index entry.  Confirm the actual source before forwarding.
+  (and (eq (car (jai-ts-mode-entry-spec entry)) 'load)
+       (jai-ts-mode-index--read-source
+        entry
+        (lambda ()
+          (let* ((root (treesit-buffer-root-node 'jai))
+                 (statements (seq-remove (lambda (child) (treesit-node-check child 'extra))
+                                         (treesit-node-children root t))))
+            (and (not (treesit-node-check root 'has-error))
+                 (length= statements 1)
+                 (equal (treesit-node-type (car statements)) "expression_statement")
+                 (jai-ts-mode-index-child (car statements) "import")
+                 t))))))
+
+(defun jai-ts-mode-index--parameter-source (file)
+  "Read FILE's declarations, following unambiguous module wrappers.
+Some modules consist solely of a single #load of the implementation.
+Do not borrow parameters from arbitrary dependencies or reexports."
+  (let ((entries (jai-ts-mode-index--file file)) key seen)
+    (while (and (length= entries 1)
+                (jai-ts-mode-index--forwarding-load-p (car entries))
+                (setq file (jai-ts-mode-index-target (car entries)))
+                (not (member (setq key (file-truename file)) seen)))
+      (push key seen)
+      (setq entries (jai-ts-mode-index--file file)))
+    entries))
+
+(defun jai-ts-mode-index-import-parameters (import args name)
+  "Find NAME passed in the module or program argument list ARGS of IMPORT.
+These parameters are private, so the export table cannot resolve them."
+  (when-let* ((spec (jai-ts-mode-source-directive import))
+              ((memq (car spec) '(module file dir)))
+              (file (jai-ts-mode-index-resolve spec (jai-ts-mode-index-directory)))
+              (candidates (cl-loop for e in (jai-ts-mode-index--parameter-source file)
+                                   when (and (equal name (jai-ts-mode-entry-name e))
+                                             (equal (jai-ts-mode-entry-kind e) "parameter"))
+                                   collect e))
+              (first (jai-ts-mode-index-child import "assignment_parameters")))
+    (let ((module-p (treesit-node-eq first args)))
+      ;; Inspect the source only on an actual name match.  Don't retain
+      ;; parser nodes or add a list number to every indexed declaration.
+      (jai-ts-mode-index--read-source
+       (car candidates)
+       (lambda ()
+         (cl-loop for entry in candidates
+                  for id = (treesit-node-at (jai-ts-mode-entry-pos entry) 'jai)
+                  for params = (treesit-node-parent (treesit-node-parent id))
+                  for directive = (treesit-node-parent params)
+                  when (and (equal (treesit-node-type directive) "module_parameters_directive")
+                            (eq module-p (treesit-node-eq
+                                          params (jai-ts-mode-index-child
+                                                  directive "named_parameters"))))
+                  collect entry))))))
 
 (defun jai-ts-mode-index-hydrate-entries (entries &optional verify)
   "Return hydrated ENTRIES, omitting unavailable details.
