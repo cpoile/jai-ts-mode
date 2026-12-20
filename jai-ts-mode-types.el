@@ -839,7 +839,7 @@ Bound the number of distinct branches even if every overload differs."
   "Resolve NAME in a struct header or nested body, respecting inner aliases."
   (let ((owner node) inner id)
     (while (and (not id)
-                (setq owner (treesit-parent-until owner (rx bos "struct_declaration" eos))))
+                (setq owner (jai-ts-mode--ancestor owner "struct_declaration")))
       (when-let* ((params (jai-ts-mode-index-child owner "named_parameters")))
         (setq id (cl-loop for param in (treesit-node-children params t)
                           for candidate = (treesit-node-child-by-field-name param "name")

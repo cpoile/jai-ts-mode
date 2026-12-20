@@ -302,7 +302,7 @@
            (plain (let ((auto-mode-alist nil)) (find-file-noselect "modules/Lib.jai"))))
       (unwind-protect
           (progn
-            (should-not (treesit-parser-list plain 'jai))
+            (should-not (jai-ts-mode--parser plain))
             (should (eq :unknown (jai-ts-mode-entry-line entry)))
             (should (string-match-p "helper :: (n: int) -> int"
                                     (jai-ts-mode-doc-signature entry))))

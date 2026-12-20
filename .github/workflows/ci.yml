@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Emacs ${{ matrix.emacs }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - emacs: '29.1'
+            sha256: d2f881a5cc231e2f5a03e86f4584b0438f83edd7598a09d24a21bd8d003e2e01
+          - emacs: '30.2'
+            sha256: b3f36f18a6dd2715713370166257de2fae01f9d38cfe878ced9b1e6ded5befd9
+          - emacs: '31.1'
+            sha256: 1da5790d9580c81932b5bf700633114468da7b3412d69faa767daebf974f4586
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: cpoile/tree-sitter-jai
+          ref: e037c118973ac7f9fdb724f9432cd6cec5bc5673
+          path: tree-sitter-jai
+          persist-credentials: false
+      - name: Test the grammar corpus
+        if: matrix.emacs == '31.1'
+        working-directory: tree-sitter-jai
+        run: |
+          curl -fsSL --retry 3 -o cli.gz \
+            https://github.com/tree-sitter/tree-sitter/releases/download/v0.26.3/tree-sitter-linux-x64.gz
+          echo '4f65c8d9ba32a3e37198302569b3306f037f12d8313e3f28cdf1b80c9f2b3a3a  cli.gz' | sha256sum -c -
+          gzip -dc cli.gz > tree-sitter
+          chmod +x tree-sitter
+          ./tree-sitter test
+      - name: Build the Jai parser
+        working-directory: tree-sitter-jai
+        run: |
+          mkdir -p "$HOME/.emacs.d/tree-sitter"
+          cc -O2 -shared -fPIC -Isrc src/parser.c src/scanner.c \
+            -o "$HOME/.emacs.d/tree-sitter/libtree-sitter-jai.so"
+      # The checked-in grammar requires ABI 15, newer than the distro library.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: tree-sitter/tree-sitter
+          ref: da6fe9beb4f7f67beb75914ca8e0d48ae48d6406 # v0.25.10
+          path: tree-sitter
+          persist-credentials: false
+      - name: Build Emacs with tree-sitter
+        env:
+          VERSION: ${{ matrix.emacs }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libncurses-dev ripgrep
+          make -C tree-sitter -j"$(nproc)" libtree-sitter.a
+          export TREE_SITTER_CFLAGS="-I$PWD/tree-sitter/lib/include"
+          export TREE_SITTER_LIBS="$PWD/tree-sitter/libtree-sitter.a"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o emacs.tar.xz "https://ftp.gnu.org/gnu/emacs/emacs-$VERSION.tar.xz"
+          echo "$SHA256  emacs.tar.xz" | sha256sum -c -
+          tar -xf emacs.tar.xz
+          cd "emacs-$VERSION"
+          ./configure --without-all --without-x --with-modules --with-tree-sitter CFLAGS="-O1 -g0"
+          make -j"$(nproc)"
+          echo "$PWD/src" >> "$GITHUB_PATH"
+      - name: Verify parser availability and byte-compile the mode
+        run: |
+          emacs -Q --batch -L . \
+            --eval "(unless (treesit-language-available-p 'jai) (error \"Jai parser unavailable\"))" \
+            --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile jai-ts-mode*.el
+      - name: Run ERT
+        run: emacs -Q --batch -l tests/run.el

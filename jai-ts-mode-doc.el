@@ -95,7 +95,7 @@ signature.  Never run mode hooks or start source tools for a snippet."
   "Return documentation for the Jai identifier at point, or nil.
 Look up the complete identifier even at its first character.  The returned
 string is independent of the completion UI and retains signature faces."
-  (when (and (bound-and-true-p jai-ts-mode-tools-mode) (treesit-parser-list nil 'jai))
+  (when (and (bound-and-true-p jai-ts-mode-tools-mode) (jai-ts-mode--parser))
     (save-match-data
       (save-excursion
         (save-restriction
@@ -142,7 +142,7 @@ After an edit, resolve at prefix START instead of reusing old declarations."
                    (entries
                     (cond
                      ((/= tick (buffer-chars-modified-tick))
-                      (and prefix (treesit-parser-list nil 'jai)
+                      (and prefix (jai-ts-mode--parser)
                            (jai-ts-mode-doc--refresh name prefix)))
                      ((not binding) (jai-ts-mode-index-get name table))
                      ((cdr binding)

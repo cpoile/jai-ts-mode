@@ -54,7 +54,7 @@
   (if-let* ((owner (jai-ts-mode--procedure expr)))
       (jai-ts-mode-index-child owner "procedure")
     ;; Without a closing brace the signature and statements can be siblings.
-    (when-let* ((err (treesit-parent-until expr (rx bos "ERROR" eos) t)))
+    (when-let* ((err (jai-ts-mode--ancestor expr "ERROR" t)))
       (cl-loop with signature
                for node in (treesit-node-children err t)
                while (< (treesit-node-start node) (treesit-node-start expr))

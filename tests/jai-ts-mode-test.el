@@ -90,8 +90,7 @@
     (should (looking-at "f ::"))))
 
 (ert-deftest jai-ts-mode-delimiter-movement ()
-  (skip-unless (and (boundp 'treesit-thing-settings)
-                    (treesit-language-available-p 'jai)))
+  (skip-unless (treesit-language-available-p 'jai))
   (with-temp-buffer
     (insert "f :: () { x := foo(a, bar(b)); y := arr[i+1]; z := Point.{ x = 1 }; }")
     (jai-ts-mode)
@@ -294,7 +293,7 @@ f :: (n: int, m: int) -> int {
       (goto-char (point-min))
       (search-forward "(")
       (backward-char)
-      (treesit-end-of-thing 'list)
+      (treesit-end-of-thing (if (= emacs-major-version 30) 'jai-list 'list))
       (should (eq (char-before) ?\))))))
 
 (ert-deftest jai-ts-mode-if-case-indentation ()

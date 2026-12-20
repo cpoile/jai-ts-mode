@@ -6,6 +6,18 @@
 (require 'seq)
 (require 'treesit)
 
+(defun jai-ts-mode--parser (&optional buffer)
+  "Return the first Jai parser in BUFFER or the current buffer, if any."
+  ;; Emacs 29 has no language argument for `treesit-parser-list'.
+  (seq-find (lambda (parser) (eq (treesit-parser-language parser) 'jai))
+            (treesit-parser-list buffer)))
+
+(defun jai-ts-mode--ancestor (node type &optional include-node)
+  "Find NODE's nearest ancestor of TYPE, starting at NODE if INCLUDE-NODE."
+  ;; Emacs 29 only accepts a function predicate here.
+  (treesit-parent-until node (lambda (n) (equal (treesit-node-type n) type))
+                        include-node))
+
 (defun jai-ts-mode--node-at-point ()
   "Return the leaf at point, accepting point just after an identifier."
   (let* ((bounds (bounds-of-thing-at-point 'symbol))
@@ -72,14 +84,16 @@ Flatten newlines one-for-one so xref can highlight the original span."
 
 (defun jai-ts-mode--identifiers-named (root name)
   "Collect identifier nodes in ROOT whose lookup name is NAME."
+  ;; Emacs 29.1 needs the capture names to evaluate query predicates.
   (if (save-excursion
         (goto-char (treesit-node-start root))
         (search-forward "\\" (treesit-node-end root) t))
       (let ((case-fold-search nil)
             (pattern (concat "\\`" (jai-ts-mode--identifier-pattern name) "\\'")))
         (seq-filter (lambda (id) (equal name (jai-ts-mode--identifier id)))
-                    (treesit-query-capture root `(((identifier) @id (:match ,pattern @id))) nil nil t)))
-    (treesit-query-capture root `(((identifier) @id (:equal @id ,name))) nil nil t)))
+                    (mapcar #'cdr (treesit-query-capture
+                                   root `(((identifier) @id (:match ,pattern @id)))))))
+    (mapcar #'cdr (treesit-query-capture root `(((identifier) @id (:equal @id ,name)))))))
 
 (defun jai-ts-mode-declaration-name-p (node)
   "Return non-nil when NODE introduces a name in Jai."
@@ -167,7 +181,7 @@ When ROOT is non-nil, use it to avoid parent walks on direct body locals."
          ;; A procedure-local struct can shadow an enclosing $T.
          (setq scope (treesit-node-parent parent) owner nil))
         ((or "parameter" "named_return" "polymorphic_type")
-         (when-let* ((signature (treesit-parent-until decl (rx bos "procedure" eos)))
+         (when-let* ((signature (jai-ts-mode--ancestor decl "procedure"))
                      ((treesit-node-eq (treesit-node-parent signature) owner)))
            (setq scope owner start (treesit-node-end decl))
            (when (or (equal kind "polymorphic_type")
@@ -268,7 +282,7 @@ Inner scopes take precedence.  Implicit iterators mask outer variables."
             (push (cons (car binding) (cadr binding)) result)))
         result)
     ;; A missing closing brace can flatten the entire body into ERROR.
-    (when-let* ((err (treesit-parent-until node "\\`ERROR\\'" t)))
+    (when-let* ((err (jai-ts-mode--ancestor node "ERROR" t)))
       (let (locals)
         (dolist (child (treesit-node-children err t))
           (when (<= (treesit-node-end child) pos)
@@ -276,7 +290,7 @@ Inner scopes take precedence.  Implicit iterators mask outer variables."
               ("procedure"
                (setq locals nil)
                (dolist (param (treesit-query-capture child '((parameter name: (identifier) @id)) nil nil t))
-                 (when (treesit-node-eq child (treesit-parent-until param "\\`procedure\\'"))
+                 (when (treesit-node-eq child (jai-ts-mode--ancestor param "procedure"))
                    (push (cons (jai-ts-mode--identifier param) param) locals))))
               ((or "variable_declaration" "const_declaration")
                (when-let* ((id (treesit-node-child-by-field-name child "name")))

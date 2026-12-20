@@ -78,7 +78,7 @@
         (should (equal '("modified") (jai-ts-mode-test-candidates)))
         (with-current-buffer lib
           (should (buffer-narrowed-p))
-          (should-not (treesit-parser-list nil 'jai)))))))
+          (should-not (jai-ts-mode--parser)))))))
 
 (ert-deftest jai-ts-mode-hydration-stale-members ()
   (jai-ts-mode-test-project

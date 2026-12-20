@@ -386,15 +386,25 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
              (rules nil))
         (dolist (spec queries)
           (condition-case err
-              (setq rules
-                    (append rules
-                            (treesit-font-lock-rules
-                             :language 'jai :feature (car spec)
-                             (treesit-query-compile 'jai (cdr spec) t))))
+              (progn
+                ;; Validate eagerly, but give font-lock the source query.
+                ;; Emacs 29 and 30 mishandle precompiled queries here.
+                (treesit-query-compile 'jai (cdr spec) t)
+                (setq rules
+                      (append rules
+                              (treesit-font-lock-rules
+                               :language 'jai :feature (car spec) (cdr spec)))))
             (treesit-query-error
              ;; Some intermediate legacy parsers lack individual modifiers.
              (when strict (signal (car err) (cdr err))))))
         (setq jai-ts-mode--cached-rules (append rules jai-ts-mode--font-lock-rules)))))
+
+(defun jai-ts-mode--sexp-p (node)
+  "Whether NODE is a Jai expression for structural movement."
+  ;; The (and named ...) predicate syntax was added in Emacs 31.
+  (and (treesit-node-check node 'named)
+       (not (member (treesit-node-type node)
+                    '("comment" "block_comment" "block" "asm_body")))))
 
 (defconst jai-ts-mode--defun-function-type-list
   '("procedure_declaration"
@@ -458,18 +468,17 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
         (setq-local treesit-thing-settings
                     `((jai
                        (defun ,definitions)
-                       (sexp (and named
-                                  (not ,(rx bos (or "comment" "block_comment"
-                                                    "block" "asm_body")
-                                            eos))))
-                       ;; List nodes must start and end at their delimiters.
-                       (list ,(rx bos (or "block"
-                                          "named_parameters"
-                                          "assignment_parameters"
-                                          "parenthesized_expression"
-                                          "parenthesized_type"
-                                          "anonymous_struct_literal")
-                                  eos))
+                       (sexp jai-ts-mode--sexp-p)
+                       ;; Emacs 30 interprets `list' as the Lisp function
+                       ;; before looking up the thing of that name.
+                       (list jai-list)
+                       (jai-list ,(rx bos (or "block"
+                                              "named_parameters"
+                                              "assignment_parameters"
+                                              "parenthesized_expression"
+                                              "parenthesized_type"
+                                              "anonymous_struct_literal")
+                                      eos))
                        (sentence ,(rx (or "_statement" "_declaration"
                                           "_directive" "_clause"
                                           "mixed_assignment" "switch_case"
@@ -477,6 +486,10 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
                                       eos)))))))
 
     (treesit-major-mode-setup)
+    ;; Emacs 30's tree-sitter movement can jump past a closing
+    ;; delimiter to an enclosing declaration.  Use syntax pairs as in 29.
+    (when (= emacs-major-version 30)
+      (setq-local forward-sexp-function nil))
     (when jai-ts-mode-enable-tools (jai-ts-mode-tools-mode 1))
     (add-hook 'jit-lock-after-change-extend-region-functions
               #'jai-ts-mode--extend-font-lock-region-for-static-if nil t)))

@@ -55,7 +55,7 @@ Relative paths are resolved from the importing file's directory."
 KIND is one of module, dir, file or load.  Ignore string imports,
 library directives and arguments passed to parameterized modules."
   (when-let* (((not (treesit-node-check node 'extra)))
-              (import (treesit-parent-until node (rx bos "import" eos) t))
+              (import (jai-ts-mode--ancestor node "import" t))
               (children (seq-remove (lambda (child) (treesit-node-check child 'extra))
                                     (treesit-node-children import t)))
               (directive (treesit-node-text (pop children) t)))
@@ -429,7 +429,7 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                        (equal (treesit-node-type (treesit-node-parent at)) "using_statement"))
               (jai-ts-mode-index--populate-entry entry at nil :unknown)))
            (t
-            (let ((decl (and at (or (treesit-parent-until at (rx bos "import" eos) t) at))))
+            (let ((decl (and at (or (jai-ts-mode--ancestor at "import" t) at))))
               (when (and decl (equal (treesit-node-type decl) kind))
                 (jai-ts-mode-index--populate-entry entry decl nil :unknown))))))))))
 
@@ -439,7 +439,7 @@ For other modes, parse a temporary copy without changing BUFFER."
   (with-current-buffer buffer
     (save-restriction
       (widen)
-      (if (treesit-parser-list nil 'jai)
+      (if (jai-ts-mode--parser)
           (funcall function)
         (with-temp-buffer
           (insert-buffer-substring-no-properties buffer)
@@ -1351,8 +1351,9 @@ Keep the observations too, including missing loads and duplicate aliases."
 
 (defun jai-ts-mode-index-position (entry)
   "Use a moving position for lazy member lookup after a body edit."
-  (or (and jai-ts-mode-index-typing jai-ts-mode-index--locations
-           (gethash entry jai-ts-mode-index--locations))
+  (or (when-let* (jai-ts-mode-index-typing jai-ts-mode-index--locations
+                  (marker (gethash entry jai-ts-mode-index--locations)))
+        (marker-position marker))
       (jai-ts-mode-entry-pos entry)))
 
 (defun jai-ts-mode-index--current-source ()
