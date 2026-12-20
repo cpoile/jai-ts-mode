@@ -151,6 +151,9 @@ the following cases.
   visit the corresponding struct parameter. Struct parameters also appear
   in member completion. For =table: *Table=, =M-.= on =table.Key_Type=
   visits the parameter declaration even when its concrete type is unknown.
+- A return type such as =table.Value_Type= follows the argument at the
+  call site. With =t: Table(K, V)=, completing =value.= after
+  ~found, value := table_find(*t, key);~ offers the members of =V=.
 - When all parameters have defaults, a variable declared as =h: Holder=
   uses those defaults. In a procedure signature, =h: Holder= accepts any
   specialization, so only fields with known types can be followed further.

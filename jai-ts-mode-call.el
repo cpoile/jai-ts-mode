@@ -6,17 +6,34 @@
 (defun jai-ts-mode-call--arguments (call)
   "Read (NAME . EXPRESSION) pairs from CALL, ignoring comments."
   (when-let* ((args (jai-ts-mode-index-child call "assignment_parameters")))
-    (cl-loop for arg in (treesit-node-children args t)
-             unless (treesit-node-check arg 'extra)
+    (cl-loop for arg in (treesit-node-children args)
+             until (equal (treesit-node-type arg) ",,")
+             when (and (treesit-node-check arg 'named) (not (treesit-node-check arg 'extra)))
              collect (if (equal (treesit-node-type arg) "field_initializer")
                          (cons (treesit-node-text (treesit-node-child-by-field-name arg "name") t)
                                (treesit-node-child-by-field-name arg "value"))
                        (cons nil arg)))))
 
-(defun jai-ts-mode-call--parameter (params name index)
-  (if name (assoc name params)
-    (or (seq-find (lambda (p) (nth 2 p)) (seq-take params (1+ index)))
-        (nth index params))))
+(defun jai-ts-mode-call--match (params args)
+  "Map ARGS to PARAMS or return :invalid for unknown or repeated arguments.
+A named argument sets the next positional slot.  A variadic parameter
+continues consuming positional arguments until the next named argument."
+  (let ((rest params) supplied)
+    (catch 'invalid
+      (pcase-dolist (`(,label . ,value) args)
+        (when label (setq rest (memq (assoc label params) params)))
+        (let ((param (car rest)))
+          (when (or (not param) (not value) (and (not (nth 2 param)) (assq param supplied)))
+            (throw 'invalid :invalid))
+          (push (cons param value) supplied)
+          (unless (nth 2 param) (pop rest))))
+      (nreverse supplied))))
+
+(defun jai-ts-mode-call--argument (params call param)
+  "Read one non-variadic PARAM at CALL."
+  (let ((matches (jai-ts-mode-call--match params (jai-ts-mode-call--arguments call))))
+    (unless (or (nth 2 param) (eq matches :invalid))
+      (cdr (assq param matches)))))
 
 (defun jai-ts-mode-call--known-type (node locals)
   "Return a simple argument type when known without compiler evaluation."
@@ -48,11 +65,11 @@
       (let ((args (jai-ts-mode-call--arguments call)))
         (or (seq-filter
              (lambda (entry)
-               (let ((params (jai-ts-mode-entry-parameters entry)))
-                 (cl-loop for (name . value) in args for i from 0
-                          for p = (jai-ts-mode-call--parameter params name i)
-                          always (and p (jai-ts-mode-call--compatible
-                                         (jai-ts-mode-call--known-type value locals) (nth 3 p))))))
+               (let ((pairs (jai-ts-mode-call--match (jai-ts-mode-entry-parameters entry) args)))
+                 (and (not (eq pairs :invalid))
+                      (cl-loop for (param . value) in pairs
+                               always (jai-ts-mode-call--compatible
+                                       (jai-ts-mode-call--known-type value locals) (nth 3 param))))))
              entries)
             entries)))))
 
@@ -94,12 +111,22 @@ that cannot yield members.  Never look up such a variable as a global."
       (or (and (consp binding)
                ;; Remaining pointers are transparent to member access.
                (not (string-match-p "a" wrappers consumed))
-               (cl-loop for (key . value) in (jai-ts-mode-call--arguments call) for i from 0
-                        when (and value (eq (car binding) (jai-ts-mode-call--parameter params key i)))
-                        return (if (eq (cdr binding) :type)
-                                   (when-let* ((type (jai-ts-mode-index-type-argument value)))
-                                     (cons type (- indices consumed)))
-                                 (cons value (+ (- indices consumed) (cdr binding))))))
+               (when-let* ((value (jai-ts-mode-call--argument params call (car binding))))
+                 (if (eq (cdr binding) :type)
+                     (when-let* ((type (jai-ts-mode-index-type-argument value)))
+                       (cons type (- indices consumed)))
+                   (cons value (+ (- indices consumed) (cdr binding))))))
+          :unresolved))))
+
+(defun jai-ts-mode-call-receiver (entry call name)
+  "Bind NAME in a dependent return such as table.Value_Type or T.Value.
+Return a generic argument binding, :unresolved for missing arguments,
+or nil for a qualifier unrelated to the procedure's parameters."
+  (or (jai-ts-mode-call-generic entry call name 0)
+      (when-let* ((params (jai-ts-mode-entry-parameters entry))
+                  (param (assoc name params)))
+        (if-let* ((arg (jai-ts-mode-call--argument params call param)))
+            (cons arg 0)
           :unresolved))))
 
 (provide 'jai-ts-mode-call)
