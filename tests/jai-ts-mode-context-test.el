@@ -174,6 +174,7 @@ f :: (ptr: Alias) { ptr.R|; ptr = .R|; take(.R|); ptr.R|; }")
                    ("o: Outer(*Palette); o.ptr = .|;")
                    ("x: Holder = .{tint = .|};" "GREEN")
                    ("using s; ptr: Ptr = .|;") ("sp: s.Ptr = .|;")
+                   ("if make(Shade).val == .| {}") ("if value(Shade).val == .| {}" "GLOBAL")
                    ("if ptr(Shade) == .| {}") ("v: Shade; if *v == .| {}")
                    ("q := p; if q == .| {}") ("if (p) == .| {}") ("if get() == .| {}")))
     (with-temp-buffer
@@ -181,7 +182,9 @@ f :: (ptr: Alias) { ptr.R|; ptr = .R|; take(.R|); ptr.R|; }")
 Palette :: struct { Shade :: enum { GREEN; } Ptr :: *Shade; tint: Shade; }
 Holder :: struct { using inner: *Palette; }
 Outer :: struct ($T: Type) { shade: T.Shade; ptr: T.Ptr; }
-Box :: struct(T: Type) {}
+Box :: struct(T: Type) { val: T; }
+make :: ($T: Type) -> Box(*T) {}
+value :: ($T: Type) -> Box(T) {}
 get :: () -> *Shade {}
 ptr :: ($T: Type) -> *T {}
 take :: ($T: Type, value: T) {}

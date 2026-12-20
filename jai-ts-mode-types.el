@@ -902,6 +902,14 @@ fields but mask unbound names so they cannot resolve to unrelated globals."
       (when-let* ((instance (jai-ts-mode-types--struct-instance entry ns text caller locals call node)))
         (jai-ts-mode-types--aggregate entry instance 0)))))
 
+(defun jai-ts-mode-types--generic-value (binding type indices locals depth node)
+  "Resolve BINDING without discarding pointer layers still present in TYPE.
+A generic return and an argument nested inside it follow the same rule."
+  (when (and (not (eq binding :unresolved))
+             (or jai-ts-mode-types--implicit-deref
+                 (<= (length (cdr (jai-ts-mode-call--type-pattern type))) indices)))
+    (jai-ts-mode-types--argument binding locals depth node)))
+
 (defun jai-ts-mode-types--actual (instance type indices)
   "Interpret TYPE at its application site, or in INSTANCE for a default."
   ;; A qualified argument can refer back to the same instance via an
@@ -912,9 +920,9 @@ fields but mask unbound names so they cannot resolve to unrelated globals."
       (pcase-let* ((`(,text ,namespace ,locals ,node ,call)
                     (jai-ts-mode-types--binding-site instance type))
                    (generic (and call (jai-ts-mode-call-generic (nth 0 call) (nth 1 call) text indices))))
-        (cond ((eq generic :unresolved) nil)
-              (generic (jai-ts-mode-types--argument generic (nth 2 call) (nth 3 call) (nth 1 call)))
-              (t (jai-ts-mode-types--resolve text namespace locals indices call node)))))))
+        (if generic
+            (jai-ts-mode-types--generic-value generic text indices (nth 2 call) (nth 3 call) (nth 1 call))
+          (jai-ts-mode-types--resolve text namespace locals indices call node))))))
 
 (defun jai-ts-mode-types--qualified-parts (type)
   "Reuse parsed qualifiers of TYPE within a reference scan."
@@ -1297,11 +1305,7 @@ PARTIAL retains signatures with required arguments still to enter."
     (cond
      ((equal (jai-ts-mode-entry-kind entry) "struct_declaration")
       (jai-ts-mode-types--resolve (treesit-node-text node t) nil locals indices nil node))
-     ((eq generic :unresolved) nil)
-     (generic
-      (when (or jai-ts-mode-types--implicit-deref
-                (<= (length (cdr (jai-ts-mode-call--type-pattern result))) indices))
-        (jai-ts-mode-types--argument generic locals depth node)))
+     (generic (jai-ts-mode-types--generic-value generic result indices locals depth node))
      (t (jai-ts-mode-types--resolve
          result (jai-ts-mode-types--origin entry namespace)
          (jai-ts-mode-types--locals entry) indices
