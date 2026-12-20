@@ -303,6 +303,9 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
      (return_statement "," (identifier) @font-lock-keyword-face)
      (using_prefix "," (identifier) @font-lock-keyword-face))
     (type
+     ;; Explicit members are already covered by const_declaration.
+     (enum_declaration (block (expression_statement (identifier) @font-lock-type-face)))
+     (enum_type (block (expression_statement (identifier) @font-lock-type-face)))
      (member_type member: (identifier) @font-lock-type-face)
      (parameterized_type (identifier) @font-lock-type-face)
      (polymorphic_type (identifier) @font-lock-type-face)
@@ -333,6 +336,7 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
      ["scope" "invoker" "macro_constant" "defer_pop" "only" "except" "map" "no_inline"]
      @font-lock-keyword-face)
     (type
+     (enum_declaration (block (identifier) @font-lock-type-face))
      (parameterized_type (identifier) @font-lock-type-face)
      (polymorphic_type (identifier) @font-lock-type-face)
      (tagged_union_kind (identifier) @font-lock-variable-name-face))
@@ -354,6 +358,7 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
        alternative: (else_clause (statement (block (statement) @font-lock-comment-face))))))
     (function
      (procedure_declaration name: "operator" @font-lock-function-name-face))
+    (type (enum_field :anchor (identifier) @font-lock-type-face))
     (type
      (array_type (identifier) @font-lock-type-face)
      (identifier_type (identifier) @font-lock-type-face)

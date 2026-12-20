@@ -120,6 +120,23 @@
     (should (eq (get-text-property (1- (point)) 'face)
                 'font-lock-punctuation-face))))
 
+(ert-deftest jai-ts-mode-enum-member-faces ()
+  (with-temp-buffer
+    (insert "Color :: enum { RED :: 1; BLUE; GREEN :: 3; }\n"
+            "Flags :: enum_flags u32 { Read; Write :: Read; }\n"
+            "main :: () { BLUE; }\n")
+    (jai-ts-mode-tests--check-faces
+     '(("RED" . font-lock-type-face)
+       ("1" . font-lock-number-face)
+       ("BLUE" . font-lock-type-face)
+       ("GREEN" . font-lock-type-face)
+       ("Read" . font-lock-type-face)
+       ("Write" . font-lock-type-face)))
+    ;; Neither an initializer nor an ordinary statement declares a member.
+    (dolist (name '("Read" "BLUE"))
+      (search-forward name)
+      (should-not (eq (get-text-property (1- (point)) 'face) 'font-lock-type-face)))))
+
 (ert-deftest jai-ts-mode-literal-and-macro-faces ()
   (with-temp-buffer
     (insert "f :: (cs := #scope_caller) #expand {
