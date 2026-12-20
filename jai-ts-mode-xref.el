@@ -39,12 +39,16 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
 (defun jai-ts-mode-xref-backend ()
   "Offer xref for identifiers, source directives and resolved custom loops."
   (when (and (treesit-parser-list) (not (use-region-p)))
-    (let ((node (jai-ts-mode--node-at-point)))
-      (when (and node (or (equal (treesit-node-type node) "identifier")
-                          (jai-ts-mode-source-directive node)
-                          (and (equal (treesit-node-type node) "for")
-                               (jai-ts-mode-iteration-target))))
-        'jai-ts-mode))))
+    ;; Use the same parser range throughout lookup.  Emacs 29 can
+    ;; invalidate nodes when switching between narrow and wide trees.
+    (save-restriction
+      (widen)
+      (let ((node (jai-ts-mode--node-at-point)))
+        (when (and node (or (equal (treesit-node-type node) "identifier")
+                            (jai-ts-mode-source-directive node)
+                            (and (equal (treesit-node-type node) "for")
+                                 (jai-ts-mode-iteration-target))))
+          'jai-ts-mode)))))
 
 (defun jai-ts-mode-xref--item (pos &optional file)
   "Make a match for the identifier at POS, using FILE for an unvisited file."
@@ -100,11 +104,13 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
         (delq nil (mapcar #'jai-ts-mode-xref--source-item entries))))))
 
 (cl-defmethod xref-backend-identifier-at-point ((_backend (eql jai-ts-mode)))
-  (when-let* ((node (jai-ts-mode--node-at-point)))
-    (or (cadr (jai-ts-mode-source-directive node))
-        (and (equal (treesit-node-type node) "for") "for")
-        (and (equal (treesit-node-type node) "identifier")
-             (jai-ts-mode--identifier node)))))
+  (save-restriction
+    (widen)
+    (when-let* ((node (jai-ts-mode--node-at-point)))
+      (or (cadr (jai-ts-mode-source-directive node))
+          (and (equal (treesit-node-type node) "for") "for")
+          (and (equal (treesit-node-type node) "identifier")
+               (jai-ts-mode--identifier node))))))
 
 (defun jai-ts-mode-xref-local-p (identifier)
   "Return non-nil when IDENTIFIER at point resolves to a lexical binding."
