@@ -6,7 +6,7 @@
 
 (defun jai-ts-mode-types--member-nodes (block)
   "Collect possible members of BLOCK in source order without evaluating #if.
-Never enter methods, nested aggregates or expressions in conditions."
+Never enter methods, named aggregates or expressions in conditions."
   (let ((pending (treesit-node-children block t)) result)
     (while pending
       (let ((node (pop pending)))
@@ -21,6 +21,11 @@ Never enter methods, nested aggregates or expressions in conditions."
            (setq pending (nconc (seq-filter (lambda (n) (equal (treesit-node-type n) "switch_case"))
                                             (treesit-node-children node t)) pending)))
           ("switch_case" (setq pending (nconc (treesit-node-children node t) pending)))
+          ;; A bare struct or union contributes its fields directly.  A
+          ;; named declaration or an annotation stays behind its own name.
+          ("struct_type"
+           (setq pending (nconc (treesit-node-children (jai-ts-mode-index-child node "block") t)
+                                pending)))
           ("block"
            (when (equal (treesit-node-type (treesit-node-parent node)) "switch_case")
              (setq pending (nconc (treesit-node-children node t) pending))))
@@ -59,23 +64,35 @@ Never enter methods, nested aggregates or expressions in conditions."
           (setq matches (nreverse matches))
           (if memo (puthash key matches memo) matches))))))
 
-(defun jai-ts-mode-types--read-members (entry &optional inline-enum)
-  "Read ENTRY's members, including struct parameters.
-For INLINE-ENUM read the annotation on a value declaration."
+(defun jai-ts-mode-types--member-scope (field block)
+  "Return FIELD's branch in BLOCK, crossing bare structs and unions."
+  (let ((parent (treesit-node-parent field)))
+    (while (and (not (treesit-node-eq parent block))
+                (equal (treesit-node-type parent) "block")
+                (equal (treesit-node-type (treesit-node-parent parent)) "struct_type"))
+      (setq field (treesit-node-parent parent)
+            parent (treesit-node-parent field)))
+    (if (treesit-node-eq parent block) 'member
+      (let ((branch (if (equal (treesit-node-type parent) "static_if_statement") field parent)))
+        (list 'conditional-member (treesit-node-start branch) (treesit-node-end branch))))))
+
+(defun jai-ts-mode-types--read-members (entry)
+  "Read ENTRY's members, including struct parameters and inline types."
   (save-restriction
     (widen)
     (let* ((id (treesit-node-at (jai-ts-mode-index-position entry) 'jai))
            (decl (treesit-node-parent id))
-           ;; An inline enum can be the direct type or a child of `types'.
+           ;; Inline aggregates can be the direct type or a child of `types'.
            ;; Never descend into pointer, array or procedure types.
-           (owner (if (not inline-enum) decl
+           (owner (if (member (treesit-node-type decl) '("struct_declaration" "enum_declaration"))
+                      decl
                     (let ((type (treesit-node-child-by-field-name decl "type")))
                       (pcase (treesit-node-type type)
-                        ("enum_type" type)
-                        ("types" (jai-ts-mode-index-child type "enum_type"))))))
+                        ((or "enum_type" "struct_type") type)
+                        ("types" (or (jai-ts-mode-index-child type "enum_type")
+                                     (jai-ts-mode-index-child type "struct_type")))))))
            (block (jai-ts-mode-index-child owner "block"))
-           (scope (if (or inline-enum (equal (treesit-node-type decl) "enum_declaration"))
-                      'enum-member 'member))
+           (enum (member (treesit-node-type owner) '("enum_declaration" "enum_type")))
            fields)
       (when (and block (= (treesit-node-start id) (jai-ts-mode-index-position entry))
                  (equal (jai-ts-mode--identifier id) (jai-ts-mode-entry-name entry))
@@ -85,12 +102,7 @@ For INLINE-ENUM read the annotation on a value declaration."
         (when (eq (jai-ts-mode-entry-line entry) :unknown)
           (jai-ts-mode-index--populate-entry entry decl id))
         (dolist (field (jai-ts-mode-types--member-nodes block))
-          (let* ((parent (treesit-node-parent field))
-                 (scope (if (and (eq scope 'member) (not (treesit-node-eq parent block)))
-                            (let ((branch (if (equal (treesit-node-type parent) "static_if_statement")
-                                              field parent)))
-                              (list 'conditional-member (treesit-node-start branch) (treesit-node-end branch)))
-                          scope))
+          (let* ((scope (if enum 'enum-member (jai-ts-mode-types--member-scope field block)))
                  (field (jai-ts-mode-types--field field))
                  (filter (and (equal (treesit-node-type field) "using_statement")
                               (jai-ts-mode-index-using field))))
@@ -110,22 +122,27 @@ For INLINE-ENUM read the annotation on a value declaration."
                     fields))))
         (setf (jai-ts-mode-entry-members entry) (nreverse fields))))))
 
-(defun jai-ts-mode-types--members (entry &optional inline-enum)
-  "Lazily materialize fields of an aggregate or INLINE-ENUM annotation."
-  (when (or inline-enum (member (jai-ts-mode-entry-kind entry) '("struct_declaration" "enum_declaration")))
+(defun jai-ts-mode-types--inline-p (entry)
+  "Whether ENTRY may have a direct anonymous aggregate annotation."
+  (let ((type (jai-ts-mode-entry-type entry)) (case-fold-search nil))
+    (and type (string-match-p (rx bos (or "enum" "enum_flags" "struct" "union") symbol-end) type)
+         (member (jai-ts-mode-entry-kind entry)
+                 '("variable_declaration" "const_declaration" "parameter" "named_return")))))
+
+(defun jai-ts-mode-types--members (entry)
+  "Lazily materialize fields of a named or inline aggregate."
+  (when (or (member (jai-ts-mode-entry-kind entry) '("struct_declaration" "enum_declaration"))
+            (jai-ts-mode-types--inline-p entry))
     (if (eq :unknown (jai-ts-mode-entry-members entry))
         (jai-ts-mode-index--read-source
-         entry (lambda () (jai-ts-mode-types--read-members entry inline-enum)))
+         entry (lambda () (jai-ts-mode-types--read-members entry)))
       (when (jai-ts-mode-index--entry-current-p entry)
         (jai-ts-mode-entry-members entry)))))
 
-(defun jai-ts-mode-types-inline-enum (entry)
-  "Return members of ENTRY's anonymous enum, preserving source positions."
-  (let ((type (jai-ts-mode-entry-type entry)) (case-fold-search nil))
-    (when (and type (string-match-p (rx bos "enum" (? "_flags") symbol-end) type)
-               (member (jai-ts-mode-entry-kind entry)
-                       '("variable_declaration" "const_declaration" "parameter" "named_return")))
-      (jai-ts-mode-types--members entry t))))
+(defun jai-ts-mode-types-inline (entry namespace)
+  "Resolve ENTRY's directly annotated aggregate in NAMESPACE."
+  (when (jai-ts-mode-types--inline-p entry)
+    (jai-ts-mode-types--aggregate entry namespace 0)))
 
 (defun jai-ts-mode-local-overloads (scope name &optional aggregate)
   "Collect declarations of NAME in SCOPE, including AGGREGATE alternatives."
@@ -297,7 +314,8 @@ An independent #if is not evidence that another alias is hidden."
       (let ((jai-ts-mode-types--path (cons key jai-ts-mode-types--path))
             (origin (jai-ts-mode-types--origin entry ns))
             (locals (jai-ts-mode-types--locals entry)))
-        (cond ((member (jai-ts-mode-entry-kind entry) '("const_declaration" "polymorphic_type"))
+        (cond ((and (member (jai-ts-mode-entry-kind entry) '("const_declaration" "polymorphic_type"))
+                    (not (jai-ts-mode-types--inline-p entry)))
                (jai-ts-mode-types--resolve (jai-ts-mode-types--declared-type entry) origin locals
                                            indices nil (jai-ts-mode-types--local-node entry)))
               ((zerop indices)
@@ -309,8 +327,9 @@ An independent #if is not evidence that another alias is hidden."
                       promoted)
                  (dolist (field direct)
                    (when-let* ((filter (jai-ts-mode-entry-using field))
-                               (base (jai-ts-mode-types--resolve (jai-ts-mode-entry-type field)
-                                                                 (or scope origin) locals 0 nil site)))
+                               (base (or (jai-ts-mode-types-inline field (or scope origin))
+                                         (jai-ts-mode-types--resolve (jai-ts-mode-entry-type field)
+                                                                     (or scope origin) locals 0 nil site))))
                      ;; A direct member takes precedence only where it is
                      ;; guaranteed to exist alongside the using declaration.
                      (let ((context (or (jai-ts-mode-types--nested-scope base) (cdr base)))
@@ -1381,11 +1400,12 @@ Never use the assignment operator or guess from a unique operator name."
                 ((and (not (member (jai-ts-mode-entry-kind entry)
                                    '("struct_declaration" "enum_declaration" "procedure_declaration")))
                       (jai-ts-mode-types--declared-type entry))
-                 (jai-ts-mode-types--resolve (jai-ts-mode-entry-type entry)
-                                             (jai-ts-mode-types--origin entry ns)
-                                             (jai-ts-mode-types--locals entry)
-                                             indices nil
-                                             (jai-ts-mode-types--local-node entry)))
+                 (or (and (zerop indices) (jai-ts-mode-types-inline entry ns))
+                     (jai-ts-mode-types--resolve (jai-ts-mode-entry-type entry)
+                                                 (jai-ts-mode-types--origin entry ns)
+                                                 (jai-ts-mode-types--locals entry)
+                                                 indices nil
+                                                 (jai-ts-mode-types--local-node entry))))
                 ((and (eq (jai-ts-mode-entry-scope entry) 'local)
                       (equal (jai-ts-mode-entry-kind entry) "variable_declaration"))
                  (jai-ts-mode-types--initializer (cdr (assoc (jai-ts-mode-entry-name entry) locals))
