@@ -169,7 +169,49 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
       (setq jit-lock-start (min jit-lock-start (treesit-node-start node))
             jit-lock-end (max jit-lock-end (treesit-node-end node))))))
 
-;; NOTE: still working on these, correcting them as I encounter annoyances.
+(defun jai-ts-mode--string-region (beg end)
+  "Extend BEG and END to include complete old and new #string bodies."
+  (pcase-let* ((`(,lo . ,hi) (syntax-propertize-multiline beg end))
+               (first (treesit-node-at (max (point-min) (1- lo)) 'jai))
+               (last (treesit-node-at (max lo (1- hi)) 'jai)))
+    (cons (if (equal (treesit-node-type first) "heredoc_body")
+              (min lo (treesit-node-start first)) lo)
+          (if (equal (treesit-node-type last) "heredoc_body")
+              (max hi (treesit-node-end last)) hi))))
+
+(defun jai-ts-mode--string-change (beg end _old)
+  "Invalidate earlier syntax when an edit at BEG changes a closing tag."
+  (when (> beg (point-min))
+    (let ((prev (1- beg)))
+      (cond
+       ((get-text-property prev 'syntax-multiline)
+        (syntax-ppss-flush-cache
+         (or (previous-single-property-change beg 'syntax-multiline) (point-min))))
+       ;; A newly completed closing tag can make previously parsed code
+       ;; into literal text.  Only an indented word can be a closing tag.
+       ((save-excursion
+          (goto-char beg)
+          (or (search-forward "\n" end t)
+              (progn (skip-syntax-backward "w_" (line-beginning-position))
+                     (skip-chars-backward " \t")
+                     (bolp))))
+        (let ((node (treesit-node-at prev 'jai)))
+          (when (equal (treesit-node-type node) "heredoc_body")
+            (syntax-ppss-flush-cache (treesit-node-start node)))))))))
+
+(defun jai-ts-mode--syntax-propertize (beg end)
+  "Fence delimited strings between BEG and END for Emacs syntax commands."
+  (dolist (body (treesit-query-capture (treesit-buffer-root-node 'jai)
+                                      '((heredoc_body) @body) beg end t))
+    (let ((start (treesit-node-start body)) (stop (treesit-node-end body)))
+      (when (< start stop)
+        ;; After a terminator repair the previous parse may have cached a
+        ;; comment opener inside the body.  Resume before the new fence.
+        (save-excursion (syntax-ppss start))
+        (put-text-property start stop 'syntax-multiline t)
+        (put-text-property start (1+ start) 'syntax-table (string-to-syntax "|"))
+        (put-text-property (1- stop) stop 'syntax-table (string-to-syntax "|"))))))
+
 (defvar jai-ts-mode--indent-rules
   `((jai
      ;;((parent-is "source_file") column-0 0)
@@ -177,6 +219,7 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
      ((node-is "]") parent-bol 0)
      ((node-is "}") parent-bol 0)
      ((node-is "else_clause") parent-bol 0)
+     ((parent-is "heredoc_body") no-indent 0)
      ((parent-is "block") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "asm_body") parent-bol jai-ts-mode-indent-offset)
      ((parent-is "array_literal") parent-bol jai-ts-mode-indent-offset)
@@ -373,6 +416,11 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
   (setq-local font-lock-defaults nil)
   (when (treesit-ready-p 'jai)
     (treesit-parser-create 'jai)
+
+    (setq-local syntax-propertize-function #'jai-ts-mode--syntax-propertize)
+    (add-hook 'after-change-functions #'jai-ts-mode--string-change nil t)
+    (add-hook 'syntax-propertize-extend-region-functions
+              #'jai-ts-mode--string-region nil t)
 
     ;; Comments.
     (setq-local comment-start "// ")
