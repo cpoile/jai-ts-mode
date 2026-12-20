@@ -290,18 +290,29 @@ MODE `siblings' also lets a field type refer to another field's type."
     (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e)))
                 (jai-ts-mode-types--instance-nested scope))))
 
+(defun jai-ts-mode-types--initializer-slot (id)
+  "Return (EXPRESSION . RESULT-INDEX) for ID, counting existing LHS slots too."
+  (let ((decl (treesit-node-parent id)) names values rhs)
+    (if (equal (treesit-node-type decl) "mixed_assignment")
+        (dolist (child (treesit-node-children decl))
+          (cond ((equal (treesit-node-type child) "=") (setq rhs t))
+                ((and (treesit-node-check child 'named) (not (treesit-node-check child 'extra)))
+                 (if rhs (push child values) (push child names)))))
+      (dolist (child (treesit-node-children decl t))
+        (pcase (treesit-node-field-name child)
+          ("name" (push child names))
+          ("value" (push child values)))))
+    (when-let* ((index (seq-position (nreverse names) id #'treesit-node-eq)))
+      (if (cdr values) (cons (nth index (nreverse values)) 0) (cons (car values) index)))))
+
 (defun jai-ts-mode-types--initializer (id indices depth &optional use)
   "Infer the initializer for local ID, selecting its slot in a multiple return."
-  (let* ((decl (treesit-node-parent id))
-         (values (seq-filter (lambda (n) (equal (treesit-node-field-name n) "value"))
-                             (treesit-node-children decl t)))
-         (names (seq-filter #'jai-ts-mode-declaration-name-p (treesit-node-children decl t)))
-         (index (seq-position names id #'treesit-node-eq))
-         (value (if (cdr values) (nth index values) (car values))))
+  (let* ((slot (jai-ts-mode-types--initializer-slot id))
+         (value (car slot)))
     (when (and value (or (not use) (< (treesit-node-start value) (treesit-node-start use))))
       (jai-ts-mode-types--expression
        value (jai-ts-mode-visible-locals value (treesit-node-start value))
-       indices (1+ depth) (unless (cdr values) index)))))
+       indices (1+ depth) (cdr slot)))))
 
 (defun jai-ts-mode-types--receiver (entry ns)
   "Follow an annotated value only when it qualifies another type, as in t.V."
@@ -408,11 +419,15 @@ formal is left unknown since its arguments could impose extra constraints."
                 (jai-ts-mode-types--select name node locals)))))))
     (when-let* (((length= (car selected) 1))
                 (entry (caar selected))
-                ((member (jai-ts-mode-entry-kind entry) '("parameter" "variable_declaration")))
-                (type (jai-ts-mode-types--declared-type entry)))
-      (jai-ts-mode-types--nominal
-       type (jai-ts-mode-types--origin entry (cdr selected))
-       (jai-ts-mode-types--locals entry) (jai-ts-mode-types--local-node entry) t))))
+                ((member (jai-ts-mode-entry-kind entry) '("parameter" "variable_declaration"))))
+      (if-let* ((type (jai-ts-mode-types--declared-type entry)))
+          (jai-ts-mode-types--nominal
+           type (jai-ts-mode-types--origin entry (cdr selected))
+           (jai-ts-mode-types--locals entry) (jai-ts-mode-types--local-node entry) t)
+        (when (and (not jai-ts-mode-types--resolving-operand)
+                   (eq (jai-ts-mode-entry-scope entry) 'local)
+                   (equal (jai-ts-mode-entry-kind entry) "variable_declaration"))
+          (jai-ts-mode-types--initializer-nominal (jai-ts-mode-types--local-node entry)))))))
 
 (defun jai-ts-mode-types--operand (node locals)
   "Identify an annotated operand, accounting for address and dereference."
@@ -439,20 +454,25 @@ formal is left unknown since its arguments could impose extra constraints."
                 ((>= (+ delta (car base)) 0)))
       (cons (+ delta (car base)) (cdr base)))))
 
-(defun jai-ts-mode-types--formal (entry param view)
-  "Resolve PARAM's type in ENTRY's declaration scope."
-  (when-let* (((not (eq (jai-ts-mode-entry-scope entry) 'member)))
-              (type (or (nth 6 param) (nth 3 param)))
+(defun jai-ts-mode-types--signature-nominal (entry type view &optional actual)
+  "Resolve a parameter or result TYPE in ENTRY's declaration scope."
+  (when-let* (((not (or (eq (jai-ts-mode-entry-scope entry) 'member)
+                         (jai-ts-mode-index-branch entry))))
+              (type)
               ((string-match (rx bos (* (or "*" space)) (group (+ (any alnum "_")))) type))
               (head (match-string 1 type))
-              (params (jai-ts-mode-entry-parameters entry))
               ;; Dependent and polymorphic names shadow global struct names.
-              ((not (or (assoc head params) (jai-ts-mode-call--binding params head)))))
+              ((let ((params (jai-ts-mode-entry-parameters entry)))
+                 (not (or (assoc head params) (jai-ts-mode-call--binding params head))))))
     (let* ((file (jai-ts-mode-entry-file entry))
            (root (jai-ts-mode-index-module-of entry view))
            (origin (when (or root (not (equal file buffer-file-name))) (list 'inside root file))))
       (jai-ts-mode-types--nominal type origin (jai-ts-mode-types--locals entry)
-                                  (jai-ts-mode-types--local-node entry)))))
+                                  (jai-ts-mode-types--local-node entry) actual))))
+
+(defun jai-ts-mode-types--formal (entry param view)
+  "Resolve PARAM's type in ENTRY's declaration scope."
+  (jai-ts-mode-types--signature-nominal entry (or (nth 6 param) (nth 3 param)) view))
 
 (defun jai-ts-mode-types--call-view (call locals)
   "Find the view that supplies CALL's overloads, including module aliases."
@@ -467,6 +487,24 @@ formal is left unknown since its arguments could impose extra constraints."
       (let ((imports (jai-ts-mode-index-local-imports call)))
         (if (and imports (gethash (treesit-node-text fn t) imports)) imports
           (jai-ts-mode-types--view nil))))))
+
+(defun jai-ts-mode-types--initializer-nominal (id)
+  "Infer ID from a direct factory call only if all viable results agree."
+  (when-let* ((slot (jai-ts-mode-types--initializer-slot id))
+              (call (car slot))
+              ((equal (treesit-node-type call) "call_expression"))
+              ((not (treesit-node-check call 'has-error)))
+              (fn (treesit-node-child-by-field-name call "function"))
+              ((equal (treesit-node-type fn) "identifier")))
+    (let* ((jai-ts-mode-types--resolving-operand t)
+           (locals (jai-ts-mode-visible-locals fn (treesit-node-start fn)))
+           (entries (car (jai-ts-mode-types--select (treesit-node-text fn t) fn locals)))
+           (view (jai-ts-mode-types--call-view call locals))
+           (types (delete-dups
+                   (cl-loop for e in (jai-ts-mode-call-filter entries call locals t)
+                            collect (jai-ts-mode-types--signature-nominal
+                                     e (nth (cdr slot) (jai-ts-mode-entry-returns e)) view t)))))
+      (when (length= types 1) (car types)))))
 
 (defun jai-ts-mode-types-narrow (matches args locals call)
   "Prefer matching struct overloads, retaining unproven candidates.
@@ -850,7 +888,7 @@ An unknown candidate contributes (nil), preventing a speculative fallback."
          ((or (equal actual formal)
               ;; *[] can implicitly take the address of the container.
               (and pointer (equal formal (cons 1 (cdr actual)))))
-          (list (and (length= returns 1)
+          (list (and (length= returns 1) (car returns)
                      (or (not pointer) (string-prefix-p "*" (car returns)))
                      (jai-ts-mode-types--result
                       entry (and root (cons 'module root)) node locals

@@ -64,6 +64,12 @@
              "named_return" "tagged_union_kind")
          (equal (treesit-node-field-name node) "name"))
         ((or "iterator_binding" "polymorphic_type") t)
+        ("mixed_assignment"
+         ;; In a:, b = pair() only a introduces a local.
+         (let ((next (treesit-node-next-sibling node)))
+           (while (and next (treesit-node-check next 'extra))
+             (setq next (treesit-node-next-sibling next)))
+           (member (treesit-node-type next) '(":," ":"))))
         ("expression_statement"
          ;; Bare enum members parse as statements in the enum's block.
          (member (treesit-node-type (jai-ts-mode--member-owner parent))
@@ -111,6 +117,10 @@ When ROOT is non-nil, use it to avoid parent walks on direct body locals."
                     (jai-ts-mode--procedure decl)))
            scope start)
       (pcase kind
+        ("mixed_assignment"
+         (when (and owner (equal (treesit-node-type parent) "block")
+                    (jai-ts-mode-declaration-name-p id))
+           (setq scope parent start (treesit-node-end decl))))
         ((or "variable_declaration" "const_declaration" "procedure_declaration"
              "struct_declaration" "enum_declaration")
          (when (and (equal kind "variable_declaration")
@@ -150,6 +160,7 @@ When ROOT is non-nil, use it to avoid parent walks on direct body locals."
           (enum_declaration name: (identifier) @id)
           (const_declaration name: (identifier) @id)
           (variable_declaration name: (identifier) @id)
+          (mixed_assignment (identifier) @id)
           (parameter name: (identifier) @id)
           (named_return name: (identifier) @id)
           (iterator_binding (identifier) @id)

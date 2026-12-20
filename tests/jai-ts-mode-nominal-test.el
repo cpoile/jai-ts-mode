@@ -135,6 +135,85 @@ main :: (t: Table) { init(); init(*t); init(*t, 4); }")
       (search-forward "init(") (backward-char)
       (should (equal (jai-ts-mode-test-targets "init") '(("Lib.jai" 2 0)))))))
 
+(ert-deftest jai-ts-mode-nominal-factory-returns ()
+  "Respect return slots, declaration context and pointer depth."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#import \"Lib\";
+Other :: struct {}
+deinit :: (t: *Other) {}
+main :: () {
+    success := false;
+    r:, success = make();
+    deinit(*r);
+    ok, ptr := fetch();
+    deinit(ptr);
+    report := report_new();
+    deinit(*report);
+    n: int;
+    success, r2:, n = triple();
+    deinit(*r2);
+}")
+        ("modules/Lib.jai" . "Renderer :: struct { field: int; }
+deinit :: (r: *Renderer) {}
+make :: () -> Renderer, bool {}
+fetch :: () -> (ok: bool, result: *Renderer) {}
+triple :: () -> bool, Renderer, int {}
+report_new :: () -> Renderer {}"))
+    (let ((jai-ts-mode-reference-scope 'application))
+      (search-forward "r:, success")
+      (should (equal (jai-ts-mode-test-targets "success") '(("app.jai" 5 4))))
+      (dotimes (i 4)
+        (search-forward "deinit")
+        (ert-info ((format "call %s" i))
+          (should (equal (jai-ts-mode-test-targets "deinit") '(("Lib.jai" 2 0))))))
+      (goto-char 1) (search-forward "*r)")
+      (backward-char)
+      (should (equal (jai-ts-mode-test-targets "r") '(("app.jai" 6 4))))
+      (should (equal (jai-ts-mode-test-targets "r" t) '(("app.jai" 7 12)))))))
+
+(ert-deftest jai-ts-mode-nominal-inferred-ambiguity ()
+  "An unresolved return slot or a disagreement must retain both candidates."
+  (dolist (decl '("create :: (n: int) -> A {} create :: (n: bool) -> B {}"
+                  "create :: (n: int) -> A {} create :: (n: bool) -> Missing {}"
+                  "create :: (n: int) -> A {} create :: (n: bool) {}"))
+    (jai-ts-mode-test-project
+        (list (cons "app.jai" (concat "A :: struct {} B :: struct {}
+f :: (x: *A) {} f :: (x: *B) {} " decl "
+main :: () { v := create(unknown); f(*v); }")))
+      (search-forward "f(") (backward-char)
+      (should (length= (jai-ts-mode-test-targets "f") 2)))))
+
+(ert-deftest jai-ts-mode-nominal-untyped-return ()
+  "An inferred named result cannot take the type of the next result."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "A :: struct {} B :: struct {}
+pick :: (a: *A) {}
+pick :: (b: *B) {}
+pair :: () -> val := B.{}, other: A {}
+main :: () { a, b := pair(); pick(*a); pick(*b); }"))
+    (search-forward "pick(") (backward-char)
+    (should (length= (jai-ts-mode-test-targets "pick") 2))
+    (search-forward "pick(") (backward-char)
+    (should (equal (jai-ts-mode-test-targets "pick") '(("app.jai" 2 0))))))
+
+(ert-deftest jai-ts-mode-nominal-conditional-factory ()
+  "A promoted conditional method may refer to its owner's nested type."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "Item :: struct {}
+Box :: struct { Item :: struct {} #if TEST { make :: () -> Item {} } }
+pick :: (x: *Item) {}
+pick :: (x: *Box.Item) {}
+main :: (using box: Box) { v := make(); pick(*v); }"))
+    (search-forward "pick(") (backward-char)
+    (should (length= (jai-ts-mode-test-targets "pick") 2))))
+
+(ert-deftest jai-ts-mode-nominal-mixed-completion ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "V :: struct { field: int; }
+get :: () -> V, bool {}
+main :: () { ok := false; v:, ok = get(); v.| }"))
+    (should (equal (jai-ts-mode-test-candidates) '("field")))))
+
 (ert-deftest jai-ts-mode-nominal-module-identity ()
   (jai-ts-mode-test-project
       '(("app.jai" . "A :: #import \"A\"; B :: #import \"B\";

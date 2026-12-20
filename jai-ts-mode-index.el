@@ -351,7 +351,9 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                                              ("types" part)
                                              ("named_return"
                                               (treesit-node-child-by-field-name part "type")))
-                               when rtype collect (treesit-node-text rtype t))))
+                               ;; An inferred named return still occupies its slot.
+                               when (or rtype (equal (treesit-node-type part) "named_return"))
+                               collect (and rtype (treesit-node-text rtype t)))))
            (result-text (and result (treesit-node-text result t)))
            (doc (jai-ts-mode-index--doc
                  (if (equal kind "variable_declaration")
@@ -386,7 +388,9 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                                         (eq (car-safe scope) 'conditional-member))
                                    (jai-ts-mode--identifier id)
                                  (treesit-node-text id t)))
-                 :kind (if spec "import" (jai-ts-mode-index--intern-kind (treesit-node-type node)))
+                 :kind (cond (spec "import")
+                             ((equal (treesit-node-type node) "mixed_assignment") "variable_declaration")
+                             (t (jai-ts-mode-index--intern-kind (treesit-node-type node))))
                  :file file :pos (treesit-node-start target)
                  :line (when light :unknown)
                  :scope scope :spec spec :using using)))
