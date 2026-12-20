@@ -117,18 +117,19 @@ Flatten newlines one-for-one so xref can highlight the original span."
                  '("enum_declaration" "enum_type")))))))
 
 (defun jai-ts-mode--procedure (node)
-  "Return the nearest enclosing procedure boundary for NODE."
+  "Return the nearest enclosing procedure or #run block for NODE."
   (let ((p (and node (treesit-node-parent node))))
     (while (and p (let ((k (treesit-node-type p)))
                     (not (or (equal k "procedure_declaration")
-                             (equal k "procedure_literal")))))
+                             (equal k "procedure_literal")
+                             (equal k "run_block")))))
       (setq p (treesit-node-parent p)))
     p))
 
 (defun jai-ts-mode--runtime-owner (node)
   (let ((p (and node (treesit-node-parent node))))
     (while (and p (not (member (treesit-node-type p)
-                               '("procedure_declaration" "procedure_literal"
+                               '("procedure_declaration" "procedure_literal" "run_block"
                                  "struct_declaration" "enum_declaration"
                                  "struct_type" "enum_type"))))
       (setq p (treesit-node-parent p)))

@@ -49,11 +49,14 @@
   "Resolve a simple local receiver at DECL, before any later shadowing."
   (let* ((jai-ts-mode-using--resolving t)
          (var (jai-ts-mode-index-child decl "variable_declaration"))
-         (id (if var (treesit-node-child-by-field-name var "name")
+         (binding (or var (when-let* ((alias (jai-ts-mode-index-child decl "const_declaration"))
+                                      ((jai-ts-mode-index-child alias "import")))
+                            alias)))
+         (id (if binding (treesit-node-child-by-field-name binding "name")
                (jai-ts-mode-index-child decl "identifier"))))
-    (when (and id (or (not var)
+    (when (and id (or (not binding)
                       (= 1 (cl-count-if #'jai-ts-mode-declaration-name-p
-                                        (treesit-node-children var t)))))
+                                        (treesit-node-children binding t)))))
       (if (and var (not (treesit-node-child-by-field-name var "type")))
           (when-let* ((value (treesit-node-child-by-field-name var "value")))
             (jai-ts-mode-types--expression
@@ -67,7 +70,7 @@
 An empty ENTRIES list masks a global when promotions are ambiguous."
   (when-let* (((and node (not jai-ts-mode-using--resolving)))
               (owner (jai-ts-mode--runtime-owner node))
-              ((member (treesit-node-type owner) '("procedure_declaration" "procedure_literal")))
+              ((member (treesit-node-type owner) '("procedure_declaration" "procedure_literal" "run_block")))
               (decls (jai-ts-mode-using--declarations owner pos))
               (body (jai-ts-mode-index-child owner "block"))
               ((<= (treesit-node-start body) pos)))

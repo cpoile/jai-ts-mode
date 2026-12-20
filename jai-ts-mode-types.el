@@ -163,9 +163,15 @@ Arguments are interpreted in the caller's scope, including outer bindings."
   (if-let* ((binding (and (not namespace) (assoc name locals))))
       (when-let* ((id (cdr binding)))
         (let ((decl (treesit-node-parent id)))
-          (if (equal (treesit-node-type decl) "procedure_declaration")
-              (jai-ts-mode-local-overloads (treesit-node-parent decl) name)
-            (list (jai-ts-mode-index--entry decl id buffer-file-name 'local)))))
+          (pcase (treesit-node-type decl)
+            ("procedure_declaration" (jai-ts-mode-local-overloads (treesit-node-parent decl) name))
+            ("const_declaration"
+             ;; Preserve the literal import for qualified uses of a local alias.
+             (let* ((value (jai-ts-mode-index--initializer decl id))
+                    (spec (and (equal (treesit-node-type value) "import")
+                               (jai-ts-mode-source-directive value))))
+               (list (jai-ts-mode-index--entry decl id buffer-file-name 'local spec nil value))))
+            (_ (list (jai-ts-mode-index--entry decl id buffer-file-name 'local))))))
     (let* ((imports (and node (not namespace) (jai-ts-mode-index-local-imports node)))
            (view (cond ((and imports (gethash name imports)) imports)
                        (shared shared)
