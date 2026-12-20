@@ -119,5 +119,34 @@ send :: (color: Color = .Red) {}"))
         (search-backward "Red")
         (should (equal (jai-ts-mode-test-targets "Red") '(("Colors.jai" 1 16))))))))
 
+(ert-deftest jai-ts-mode-context-enum-generic-and-default ()
+  "Use caller scope for explicit types and callee scope for defaults."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"Zones\";
+Zone :: enum { Caller; }
+f :: () {
+    M.show(.|);
+    M.take(Zone, .|);
+    M.take(*Zone, .|);
+    M.fake(.|);
+    M.choose(.|);
+    z: Zone; M.shadow(z, .|);
+}")
+        ("modules/Zones.jai" . "Zone :: enum { UTC; }
+Other :: enum { UTC; }
+T :: enum { UTC; }
+shadow :: (x: $T, zone := T.UTC) {}
+show :: (zone := Zone.UTC) { if zone == .| {} }
+take :: ($T: Type, z: T) {}
+fake :: (zone := Zone.MISSING) {}
+choose :: (zone := Zone.UTC) {}
+choose :: (zone := Other.UTC) {}"))
+    (should (equal (jai-ts-mode-test-candidates) '("UTC")))
+    (should (equal (jai-ts-mode-test-candidates) '("Caller")))
+    (dotimes (_ 4) (should-not (jai-ts-mode-test-candidates)))
+    (with-current-buffer (find-file-noselect (expand-file-name "modules/Zones.jai" root))
+      (jai-ts-mode)
+      (should (equal (jai-ts-mode-test-candidates) '("UTC"))))))
+
 (provide 'jai-ts-mode-context-test)
 ;;; jai-ts-mode-context-test.el ends here

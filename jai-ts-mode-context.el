@@ -25,20 +25,30 @@
   (when (and type (not (string-prefix-p "*" type)))
     (jai-ts-mode-types--resolve type namespace locals 0 nil node)))
 
-(defun jai-ts-mode-context--enum-value (entry origin)
-  "Infer an enum type from an initializer such as flavor := Fruit.APPLE.
-Read the initializer at its declaration, retaining no foreign syntax nodes."
-  (when-let* (((member (jai-ts-mode-entry-kind entry) '("variable_declaration" "const_declaration")))
+(defun jai-ts-mode-context--initializer (pos)
+  "Read (QUALIFIER . MEMBER) from a direct, untyped initializer at POS."
+  (let* ((id (treesit-node-at pos 'jai))
+         (decl (treesit-node-parent id))
+         (value (if (equal (treesit-node-type decl) "parameter")
+                    (jai-ts-mode-index-child decl "member_expression")
+                  (jai-ts-mode-index--initializer decl id))))
+    (when (and (= pos (treesit-node-start id))
+               (not (treesit-node-child-by-field-name decl "type"))
+               (equal (treesit-node-type value) "member_expression"))
+      (cons (treesit-node-text (treesit-node-child-by-field-name value "object") t)
+            (jai-ts-mode--identifier (treesit-node-child-by-field-name value "member"))))))
+
+(defun jai-ts-mode-context--enum-value (entry origin &optional param)
+  "Confirm an enum initializer in ENTRY's scope, optionally for PARAM.
+Resolve the qualifier independently and verify the selected enum member."
+  (when-let* ((offset (if param (nth 4 param) 0))
               (pair (jai-ts-mode-index--read-source
-                     entry
-                     (lambda ()
-                       (let* ((id (treesit-node-at (jai-ts-mode-index-position entry) 'jai))
-                              (decl (treesit-node-parent id))
-                              (value (jai-ts-mode-index--initializer decl id)))
-                         (when (and (not (treesit-node-child-by-field-name decl "type"))
-                                    (equal (treesit-node-type value) "member_expression"))
-                           (cons (treesit-node-text (treesit-node-child-by-field-name value "object") t)
-                                 (jai-ts-mode--identifier (treesit-node-child-by-field-name value "member"))))))))
+                     entry (lambda () (jai-ts-mode-context--initializer
+                                       (+ (jai-ts-mode-index-position entry) offset)))))
+              (head (car (nth 1 (and (car pair) (jai-ts-mode-types--type-head (car pair) nil)))))
+              ((not (and param (let ((params (jai-ts-mode-entry-parameters entry)))
+                                 (or (assoc head params)
+                                     (jai-ts-mode-call--binding params head))))))
               (base (jai-ts-mode-context--type (car pair) (jai-ts-mode-types--locals entry)
                                                origin (jai-ts-mode-types--local-node entry)))
               ((seq-some (lambda (e) (and (eq (jai-ts-mode-entry-scope e) 'enum-member)
@@ -46,16 +56,21 @@ Read the initializer at its declaration, retaining no foreign syntax nodes."
                          (car base))))
     base))
 
-(defun jai-ts-mode-context--selected (selected)
-  "Resolve a unique SELECTED field or variable in its declaration scope."
-  (when-let* (((length= (car selected) 1))
-              (entry (jai-ts-mode-index-hydrate (caar selected))))
-    (let ((origin (jai-ts-mode-types--origin entry (cdr selected))))
-      (or (when-let* ((members (jai-ts-mode-types-inline-enum entry))) (cons members origin))
-          (jai-ts-mode-context--type (jai-ts-mode-types--declared-type entry)
-                                     (jai-ts-mode-types--locals entry)
-                                     origin (jai-ts-mode-types--local-node entry))
-          (jai-ts-mode-context--enum-value entry origin)))))
+(defun jai-ts-mode-context--selected (selected &optional operand locals)
+  "Resolve a unique selection in declaration scope before inferring OPERAND."
+  (let* ((entry (and (length= (car selected) 1) (jai-ts-mode-index-hydrate (caar selected))))
+         (origin (and entry (jai-ts-mode-types--origin entry (cdr selected))))
+         (type (and entry (jai-ts-mode-types--declared-type entry))))
+    (or (when-let* ((members (and entry (jai-ts-mode-types-inline-enum entry))))
+          (cons members origin))
+        (and type (jai-ts-mode-context--type type (jai-ts-mode-types--locals entry)
+                                             origin (jai-ts-mode-types--local-node entry)))
+        (and entry (or (and (not type) (member (jai-ts-mode-entry-kind entry)
+                                                '("variable_declaration" "parameter")))
+                       (and type (equal (jai-ts-mode-entry-kind entry) "const_declaration")
+                            (string-search "." type)))
+             (jai-ts-mode-context--enum-value entry origin))
+        (and operand (not type) (jai-ts-mode-types--expression operand locals 0 0)))))
 
 (defun jai-ts-mode-context--operand (lhs locals)
   "Prefer the declared type of LHS to its implicitly dereferenced members."
@@ -68,12 +83,9 @@ Read the initializer at its declaration, retaining no foreign syntax nodes."
            (base (jai-ts-mode-types--select-member lhs base))
            ((equal (treesit-node-type lhs) "identifier")
             (jai-ts-mode-types--select (jai-ts-mode--identifier lhs) lhs locals)))))
-    (cond ((and (caar selected) (eq (jai-ts-mode-entry-scope (caar selected)) 'enum-member)) base)
-          ((and (length= (car selected) 1)
-                (jai-ts-mode-types--declared-type (caar selected)))
-           (jai-ts-mode-context--selected selected))
-          (t (or (jai-ts-mode-context--selected selected)
-                 (jai-ts-mode-types--expression lhs locals 0 0))))))
+    (if (and (caar selected) (eq (jai-ts-mode-entry-scope (caar selected)) 'enum-member))
+        base
+      (jai-ts-mode-context--selected selected lhs locals))))
 
 (defun jai-ts-mode-context--signature (expr)
   "Find the signature enclosing EXPR, even in an unfinished procedure."
@@ -127,11 +139,21 @@ Read the initializer at its declaration, retaining no foreign syntax nodes."
                (file (jai-ts-mode-entry-file entry))
                (root (jai-ts-mode-index-module-of entry view))
                (origin (when (or root (not (equal file buffer-file-name))) (list 'inside root file))))
-          (unless (and head (not (nth 2 param)) (not (assoc head params))
-                       (not (jai-ts-mode-call--binding params head)))
-            (throw 'unknown nil))
-          (push (jai-ts-mode-context--type type (jai-ts-mode-types--locals entry)
-                                            origin (jai-ts-mode-types--local-node entry)) answers)))
+          (unless (and param (not (nth 2 param))) (throw 'unknown nil))
+          (push (cond
+                 ((and (not type) (nth 5 param))
+                  (jai-ts-mode-context--enum-value entry origin param))
+                 ((or (not head) (string-prefix-p "*" type)) nil)
+                 ((or (assoc head params) (jai-ts-mode-call--binding params head))
+                  ;; Only an explicit type argument proves an enum.  A value
+                  ;; argument can carry implicit pointer indirections.
+                  (let ((arg (jai-ts-mode-call-generic entry call type 0)))
+                    (when (and (consp arg) (stringp (car arg))
+                               (not (string-prefix-p "*" (car arg))))
+                      (jai-ts-mode-types--argument arg locals 0 call))))
+                 (t (jai-ts-mode-context--type type (jai-ts-mode-types--locals entry)
+                                               origin (jai-ts-mode-types--local-node entry))))
+                answers)))
       (jai-ts-mode-types--consensus (delete-dups answers)))))
 
 (defun jai-ts-mode-context--field (field locals)
