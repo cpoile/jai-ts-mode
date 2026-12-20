@@ -228,6 +228,8 @@ A modified symlink can keep its buffer tick across a change of target."
 (defun jai-ts-mode-references--collect (files graph name targets escaped misses)
   "Scan FILES in their own scopes, sharing the origin GRAPH where possible."
   (let ((jai-ts-mode-index--graph graph)
+        (jai-ts-mode-index--module-closures (make-hash-table :test #'equal))
+        (jai-ts-mode-index--inside-views (make-hash-table :test #'equal))
         (members (make-hash-table :test #'equal))
         (shared (and jai-ts-mode-references--aggregate
                      (jai-ts-mode-index--table (list jai-ts-mode-references--aggregate))))

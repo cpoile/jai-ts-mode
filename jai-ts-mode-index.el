@@ -1249,11 +1249,29 @@ module may reuse its partial exports while that ancestor is still active."
             result)))
       (jai-ts-mode-index--observe-alias file))))
 
+(defvar jai-ts-mode-index--module-closures nil
+  "Forward load graphs shared by imports during one reference search.")
+
+(defun jai-ts-mode-index--module-closure (file)
+  "Reuse FILE's forward loads, recording dependencies in each caller.
+Key by the exact spelling because relative loads can differ across aliases.
+Keep the observations too, including missing loads and duplicate aliases."
+  (if (not jai-ts-mode-index--module-closures) (jai-ts-mode-index--closure file)
+    (let ((saved (gethash file jai-ts-mode-index--module-closures)))
+      (unless saved
+        (let ((jai-ts-mode-index--observed (make-hash-table :test #'equal)))
+          (setq saved (cons (jai-ts-mode-index--closure file) jai-ts-mode-index--observed))
+          (puthash file saved jai-ts-mode-index--module-closures)))
+      (when jai-ts-mode-index--observed
+        (maphash (lambda (path version) (puthash path version jai-ts-mode-index--observed))
+                 (cdr saved)))
+      (car saved))))
+
 (defun jai-ts-mode-index--read-exports (file key &optional visited)
   "Follow public imports, stopping cycles on the current path."
   (unless (member key visited)
     (let* ((dirs (or jai-ts-mode-index--directories (make-hash-table :test #'equal)))
-           (closure (jai-ts-mode-index--closure file))
+           (closure (jai-ts-mode-index--module-closure file))
            (entries
             (cl-loop for (path . items) in closure
                      for existing = (and jai-ts-mode-index--file-modules
@@ -1390,7 +1408,7 @@ With INCLUDE-CURRENT keep the whole graph in source order for shared use."
       ;; module root means a sibling in the current application's load graph.
       (pcase-dolist (`(,file . ,entries)
                      (cond ((and inside (nth 1 namespace))
-                            (jai-ts-mode-index--closure (nth 1 namespace)))
+                            (jai-ts-mode-index--module-closure (nth 1 namespace)))
                            ((or inside (not (consp namespace))) (jai-ts-mode-index--application))))
         (when file
           (puthash file (if (and inside (nth 1 namespace)) (nth 1 namespace) :app)
@@ -1832,6 +1850,22 @@ table's canonicalization map as the key for case-insensitive matches."
              collect (list (jai-ts-mode-entry-name e) (jai-ts-mode-entry-scope e)
                            (jai-ts-mode-entry-spec e)))))
 
+(defvar jai-ts-mode-index--inside-views nil
+  "Module-internal dependencies shared across callers in a reference search.")
+
+(defun jai-ts-mode-index--namespace-deps (namespace)
+  "Reuse a module's internal declarations across reference candidates.
+Application and block imports still depend on the calling file.  Inside
+a module, the root and declaring file in NAMESPACE determine visibility."
+  (if (and jai-ts-mode-index--inside-views
+           (eq (car-safe namespace) 'inside) (nth 1 namespace))
+      (let* ((sdk (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))
+             (key (cons (and sdk (expand-file-name sdk)) namespace)))
+        (or (gethash key jai-ts-mode-index--inside-views)
+            (puthash key (jai-ts-mode-index--dependencies namespace)
+                     jai-ts-mode-index--inside-views)))
+    (jai-ts-mode-index--dependencies namespace)))
+
 (defun jai-ts-mode-index-view (&optional namespace)
   "Return visible names.  Explicit navigation always validates disk state."
   (if (file-remote-p (jai-ts-mode-index-directory)) (make-hash-table :test #'equal)
@@ -1856,7 +1890,7 @@ table's canonicalization map as the key for case-insensitive matches."
            (deps (if valid (nth 2 old)
                    (jai-ts-mode-index-with-gc
                     (if (and key (null namespace)) (jai-ts-mode-index--base-for-buffer entries)
-                      (jai-ts-mode-index--dependencies namespace)))))
+                      (jai-ts-mode-index--namespace-deps namespace)))))
            (table (cond (namespace (car deps))
                         ((and valid (eq entries (nth 3 old))) (nth 4 old))
                         (key (jai-ts-mode-index--file-view deps entries))
