@@ -579,7 +579,8 @@ For MODE `instance', require an annotated operand and retain its bindings."
     (if (equal (treesit-node-type fn) "member_expression")
         (when-let* ((obj (treesit-node-child-by-field-name fn "object"))
                     ((equal (treesit-node-type obj) "identifier"))
-                    (entries (jai-ts-mode-types--lookup (jai-ts-mode--identifier obj) nil locals obj))
+                    ;; A promoted field may shadow a global module alias.
+                    (entries (car (jai-ts-mode-types--select (jai-ts-mode--identifier obj) obj locals)))
                     ((length= entries 1))
                     (root (jai-ts-mode-index-target (car entries))))
           (jai-ts-mode-types--view (cons 'module root)))
@@ -886,12 +887,44 @@ storage layout and does not specify the element type of a Jai array."
               (entry (car entries))
               ((equal (jai-ts-mode-entry-kind entry) "struct_declaration"))
               (members (jai-ts-mode-types--members entry)))
-    (cons members
-          (if element
-              (make-jai-ts-mode-types--instance
-               :origin (list 'inside file file) :element element :caller namespace
-               :locals locals :call call :node node)
-            (list 'inside file file)))))
+    (if element
+        (cons members (make-jai-ts-mode-types--instance
+                       :origin (list 'inside file file) :element element :caller namespace
+                       :locals locals :call call :node node))
+      ;; Type_Info_Struct and its siblings promote Type_Info through #as.
+      (jai-ts-mode-types--aggregate entry module 0))))
+
+(defun jai-ts-mode-types--type-info (call locals select)
+  "Resolve an unshadowed type_info CALL using the named type's Preload layout.
+SELECT looks up the argument at its source site, including qualified names.
+Never infer a layout from the members used on the result."
+  (when-let* (((not (treesit-node-check call 'has-error)))
+              ;; The ordinary argument reader stops at a context override.
+              (params (jai-ts-mode-index-child call "assignment_parameters"))
+              ((not (seq-some (lambda (n) (equal (treesit-node-type n) ",,"))
+                              (treesit-node-children params))))
+              (args (jai-ts-mode-call--arguments call))
+              ((and (length= args 1) (not (caar args))))
+              (arg (cdar args)))
+    (let* ((members (jai-ts-mode-using-members call (treesit-node-start call)))
+           (entries (car (funcall select arg)))
+           (name (and (equal (treesit-node-type arg) "identifier") (jai-ts-mode--identifier arg)))
+           (layout
+            (cond
+             ((length= entries 1)
+              (pcase (jai-ts-mode-entry-kind (car entries))
+                ("struct_declaration" "Type_Info_Struct")
+                ("enum_declaration" "Type_Info_Enum")))
+             ((and name (not entries) (not (assoc name locals)) (not (and members (gethash name members))))
+              (pcase name
+                ((or "int" "s8" "s16" "s32" "s64" "u8" "u16" "u32" "u64") "Type_Info_Integer")
+                ((or "float" "float32" "float64") "Type_Info_Float")
+                ("string" "Type_Info_String")
+                ((or "bool" "void" "Type") "Type_Info"))))))
+      ;; Ambiguous promotions deliberately have an empty entry list.
+      (when (and layout (not (assoc "type_info" locals))
+                 (not (and members (gethash "type_info" members))))
+        (jai-ts-mode-types--builtin layout)))))
 
 (defun jai-ts-mode-types--consensus (types)
   "Return the common result of distinct overload TYPES.
@@ -1188,7 +1221,8 @@ Never use the assignment operator or guess from a unique operator name."
         ((or "cast_expression" "struct_literal")
          (jai-ts-mode-types--resolve (treesit-node-text (field node "type") t) nil locals indices nil node))
         ("call_expression"
-         (let* ((selected (select (field node "function")))
+         (let* ((fn (field node "function"))
+                (selected (select fn))
                 (jai-ts-mode-types--arguments (or jai-ts-mode-types--arguments
                                                   (make-hash-table :test #'equal)))
                 ;; Compare resolved declarations, since two files can use
@@ -1202,7 +1236,11 @@ Never use the assignment operator or guess from a unique operator name."
                                           (not (equal (jai-ts-mode-entry-kind e) "procedure_declaration")))
                                  collect (jai-ts-mode-types--result
                                           e (cdr selected) node locals indices depth slot)))))
-           (jai-ts-mode-types--consensus types)))
+           (if (and (not (car selected)) (<= indices 1) (zerop (or slot 0))
+                    (equal (treesit-node-type fn) "identifier")
+                    (equal (jai-ts-mode--identifier fn) "type_info"))
+               (jai-ts-mode-types--type-info node locals #'select)
+             (jai-ts-mode-types--consensus types))))
         ((or "identifier" "member_expression")
          (if-let* ((iter (jai-ts-mode-types--iterator node locals)))
              (let ((pointer (seq-some (lambda (n) (equal (treesit-node-type n) "*"))

@@ -129,5 +129,18 @@ main :: () { pick(New(A)); }"))
     (search-forward "pick(") (backward-char)
     (should (length= (jai-ts-mode-test-targets "pick") 2))))
 
+(ert-deftest jai-ts-mode-factory-shadowed-module ()
+  "A promoted field that shadows a module alias must not call that module."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"Lib\";
+A :: struct {} B :: struct {}
+Owner :: struct { M: Nested; }
+Nested :: struct { New :: ($T: Type) -> *B {} }
+pick :: (x: *A) {} pick :: (x: *B) {}
+main :: (using owner: Owner) { pick(M.New(A)); }")
+        ("modules/Lib.jai" . "New :: ($T: Type) -> *T {}"))
+    (search-forward "pick(") (backward-char)
+    (should (length= (jai-ts-mode-test-targets "pick") 2))))
+
 (provide 'jai-ts-mode-factory-test)
 ;;; jai-ts-mode-factory-test.el ends here
