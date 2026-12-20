@@ -5,6 +5,7 @@
 (require 'project)
 (require 'xref)
 (require 'jai-ts-mode-targets)
+(require 'jai-ts-mode-ripgrep)
 
 (defcustom jai-ts-mode-reference-scope 'project
   "Where to check references to resolved non-local names.
@@ -240,6 +241,7 @@ A modified symlink can keep its buffer tick across a change of target."
                                         entries)
                               'private 'shared)
                      members))
+          (jai-ts-mode-ripgrep-prefilter files name escaped misses)
           (dolist (file files)
             (let ((kind (gethash file members)))
               (when (and (eq kind 'shared) (not shared))
@@ -258,7 +260,9 @@ A modified symlink can keep its buffer tick across a change of target."
 (defun jai-ts-mode-references--search (graph project name targets escaped)
   "Reuse at most one project result, after checking membership and dependencies."
   (let* ((files (jai-ts-mode-references--files graph project))
-         (key (list name escaped (if project (project-root project) default-directory)))
+         (key (list name escaped jai-ts-mode-reference-prefilter
+                    coding-system-for-read (copy-tree file-coding-system-alist)
+                    (if project (project-root project) default-directory)))
          (query (and project
                      (list key targets files buffer-file-name default-directory (mapcar #'car graph)
                            jai-ts-mode-entry-file

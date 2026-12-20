@@ -78,6 +78,14 @@ needed for parsing or navigation.
   find external importers.
 - =M-,= (=xref-go-back=) returns to the previous location.
 
+By default, =jai-ts-mode-reference-prefilter= is =auto=. When at least
+128 unchecked files are on disk, the mode can use ripgrep (=rg=) to skip
+files that lack the identifier. It passes only the files selected by the
+resolver. Emacs checks visiting buffers, including unsaved edits, and
+Tree-sitter still verifies each reference. If ripgrep is missing or fails,
+the search continues in Emacs. Set this option to =elisp= to disable
+ripgrep or =ripgrep= to try it on smaller searches too.
+
 For a module named =Foo= the backend looks for =Foo.jai= or
 =Foo/module.jai= in these locations, in order:
 
