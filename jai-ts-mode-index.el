@@ -213,6 +213,29 @@ a callback's parameter list does not make the outer argument optional."
         (when (and value (not (treesit-node-check value 'missing)))
           (if (equal type "Type") (jai-ts-mode-index-type-argument value) t))))))
 
+(defun jai-ts-mode-index--restriction (node &optional pattern)
+  "Read a named Jai restriction, retaining pointer and array depth.
+For *$T/Box use *Box inside the body and *$T as the caller's PATTERN.
+The displayed signature always uses the original source."
+  (let ((part node) wrappers)
+    (while (equal (treesit-node-type part) "types")
+      (setq part (treesit-node-child part 0 t))
+      (when (member (treesit-node-type part) '("pointer_type" "array_type"))
+        (push (if (equal (treesit-node-type part) "pointer_type") "*" "[]") wrappers)
+        (setq part (jai-ts-mode-index-child part "types"))))
+    (when-let* (((equal (treesit-node-type part) "polymorphic_type"))
+                ((not (treesit-node-check part 'has-error)))
+                (bound (jai-ts-mode-index-child part "types"))
+                ((not (seq-some (lambda (n) (equal (treesit-node-type n) "interface"))
+                                (treesit-node-children part))))
+                ((member (treesit-node-type (treesit-node-child bound 0 t))
+                         '("identifier" "member_type" "parameterized_type")))
+                (name (jai-ts-mode-index-child part "identifier"))
+                (text (treesit-node-text bound t))
+                ((not (string-search "$" text))))
+      (concat (apply #'concat (nreverse wrappers))
+              (if pattern (concat "$" (treesit-node-text name t)) text)))))
+
 (defun jai-ts-mode-index--parameters (proc start)
   "Return (NAME TEXT VARIADIC TYPE OFFSET [DEFAULT]) relative to START.
 Only struct parameters need a default for type substitution."
@@ -227,7 +250,10 @@ Only struct parameters need a default for type substitution."
                        (cl-list* (treesit-node-text id t)
                                  (treesit-node-text param t)
                                  (and (jai-ts-mode-index-child type "varargs_type") t)
-                                 text (and id (- (treesit-node-start id) start))
+                                 (or (and (not struct) text (string-search "/" text)
+                                          (jai-ts-mode-index--restriction type t))
+                                     text)
+                                 (and id (- (treesit-node-start id) start))
                                  (when default (list default)))))))
 
 (defvar jai-ts-mode-index--line nil)
@@ -257,11 +283,15 @@ Only struct parameters need a default for type substitution."
 (defun jai-ts-mode-index--entry-type (node id kind value)
   "Return the declared or inferred type of ID in NODE of KIND.
 VALUE is the matching initializer, or :unknown outside a source scan."
-  (or (when-let* ((annotation (treesit-node-child-by-field-name node "type"))
+  (or (and (equal kind "polymorphic_type") (jai-ts-mode-index--restriction node))
+      (when-let* ((annotation (treesit-node-child-by-field-name node "type"))
                   (text (treesit-node-text annotation t)))
         ;; A Type constant can itself name another type.  A typed value
         ;; such as RED : Color : .Red gets its type from the annotation.
-        (unless (and (equal kind "const_declaration") (equal text "Type")) text))
+        (unless (and (equal kind "const_declaration") (equal text "Type"))
+          (or (and (equal kind "parameter") (string-search "/" text)
+                   (jai-ts-mode-index--restriction annotation))
+              text)))
       (let ((v (if (eq value :unknown) (jai-ts-mode-index--initializer node id) value)))
         (or (when (equal kind "const_declaration")
               (pcase (treesit-node-type v)

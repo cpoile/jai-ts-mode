@@ -158,7 +158,7 @@ Arguments are interpreted in the caller's scope, including outer bindings."
       (let ((jai-ts-mode-types--path (cons key jai-ts-mode-types--path))
             (origin (jai-ts-mode-types--origin entry ns))
             (locals (jai-ts-mode-types--locals entry)))
-        (cond ((equal (jai-ts-mode-entry-kind entry) "const_declaration")
+        (cond ((member (jai-ts-mode-entry-kind entry) '("const_declaration" "polymorphic_type"))
                (jai-ts-mode-types--resolve (jai-ts-mode-types--declared-type entry) origin locals
                                            indices nil (jai-ts-mode-types--local-node entry)))
               ((zerop indices)
@@ -347,7 +347,8 @@ fields but mask unbound names so they cannot resolve to unrelated globals."
         (when-let* ((bindings
                      (cond
                       (text (jai-ts-mode-types--bindings entry (jai-ts-mode-types--type-arguments text)))
-                      ((or (and node (equal (treesit-node-type (treesit-node-parent node)) "parameter"))
+                      ((or (and node (member (treesit-node-type (treesit-node-parent node))
+                                             '("parameter" "polymorphic_type")))
                            (not (seq-every-p (lambda (p) (nth 5 p)) params)))
                        (mapcar (lambda (p) (cons (car p) :value)) params))
                       (t (jai-ts-mode-types--bindings entry nil)))))

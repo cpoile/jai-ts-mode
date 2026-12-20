@@ -154,6 +154,10 @@ the following cases.
 - A return type such as =table.Value_Type= follows the argument at the
   call site. With =t: Table(K, V)=, completing =value.= after
   ~found, value := table_find(*t, key);~ offers the members of =V=.
+- Inside a procedure with =table: *$T/Table=, completion and navigation
+  use the members of =Table=. If the procedure returns =T=, the caller
+  keeps its concrete specialization. Interface and list restrictions
+  do not provide a single concrete set of members inside the procedure.
 - When all parameters have defaults, a variable declared as =h: Holder=
   uses those defaults. In a procedure signature, =h: Holder= accepts any
   specialization, so only fields with known types can be followed further.
