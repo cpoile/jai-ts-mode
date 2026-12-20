@@ -4,6 +4,54 @@
 
 (require 'jai-ts-mode-targets)
 
+(defvar-local jai-ts-mode-doc--snippets nil
+  "Fontified declarations without argument highlights or comments.")
+(defvar-local jai-ts-mode-doc--settings nil)
+(defvar-local jai-ts-mode-doc--characters 0)
+
+(defun jai-ts-mode-doc--render (code procedure settings)
+  "Fontify CODE using the source buffer's Jai font-lock SETTINGS.
+Complete a PROCEDURE with a temporary body so the parser recognizes its
+signature.  Never run mode hooks or start source tools for a snippet."
+  (with-temp-buffer
+    (insert code)
+    (cond (procedure (insert " {}"))
+          ;; A multiline struct preview can end inside its parameter list.
+          ((memq (char-before) '(?, ?\()) (insert ") {}"))
+          ((eq (char-before) ?{) (insert "}"))
+          ((not (eq (char-before) ?\;)) (insert ";")))
+    (setq-local treesit-primary-parser (treesit-parser-create 'jai)
+                treesit-font-lock-settings settings)
+    (treesit-font-lock-fontify-region (point-min) (point-max))
+    (buffer-substring (point-min) (+ (point-min) (length code)))))
+
+(defun jai-ts-mode-doc--fontify (code &optional procedure)
+  "Return highlighted CODE, reusing signatures while typing in a call."
+  (if (not treesit-font-lock-settings) code
+    ;; Recomputing features mutates settings in place.  Keep a snapshot,
+    ;; including the queries, instead of retaining the live settings list.
+    (unless (equal jai-ts-mode-doc--settings treesit-font-lock-settings)
+      (setq jai-ts-mode-doc--settings (copy-tree treesit-font-lock-settings)
+            jai-ts-mode-doc--snippets (make-hash-table :test #'equal)
+            jai-ts-mode-doc--characters 0))
+    (let ((key (cons procedure code)))
+      (or (gethash key jai-ts-mode-doc--snippets)
+          (let ((text (jai-ts-mode-doc--render code procedure treesit-font-lock-settings)))
+            ;; Allow broad overload sets, while bounding retained source text.
+            (when (<= (length code) 4096)
+              (when (> (+ jai-ts-mode-doc--characters (length code)) 16384)
+                (clrhash jai-ts-mode-doc--snippets)
+                (setq jai-ts-mode-doc--characters 0))
+              (cl-incf jai-ts-mode-doc--characters (length code))
+              (puthash key text jai-ts-mode-doc--snippets))
+            text)))))
+
+(defun jai-ts-mode-doc--with-comment (code comment)
+  "Separate CODE from a nonempty COMMENT by one blank line."
+  (let ((body (and comment (string-trim comment))))
+    (if (or (null body) (string-empty-p body)) code
+      (concat code "\n\n" body))))
+
 (defun jai-ts-mode-doc-signature (entry &optional index named)
   "Format ENTRY, highlighting the argument selected by INDEX or NAMED."
   (when (jai-ts-mode-index-hydrate entry)
@@ -12,26 +60,31 @@
            (active (cond ((null index) nil) (named (assoc named params))
                          ((and vararg (>= index vararg)) (nth vararg params))
                          (t (nth index params))))
-           (result (jai-ts-mode-entry-result entry)))
-      (concat (propertize (jai-ts-mode-entry-name entry) 'face 'font-lock-function-name-face)
-              " :: ("
-              (mapconcat (lambda (p)
-                           (if (eq p active)
-                               (propertize (cadr p) 'face 'eldoc-highlight-function-argument)
-                             (cadr p))) params ", ")
-              ")" (when result (concat " -> " result))))))
+           (result (jai-ts-mode-entry-result entry))
+           (head (concat (jai-ts-mode-entry-name entry) " :: ("))
+           (code (concat head (mapconcat #'cadr params ", ") ")"
+                         (when result (concat " -> " result))))
+           (text (jai-ts-mode-doc--fontify code t)))
+      (if (not active) text
+        ;; The active argument changes independently of the cached syntax.
+        (let ((start (+ (length head)
+                        (cl-loop for param in params until (eq param active)
+                                 sum (+ 2 (length (cadr param))))))
+              (copy (copy-sequence text)))
+          (add-face-text-property start (+ start (length (cadr active)))
+                                  'eldoc-highlight-function-argument nil copy)
+          copy)))))
 
 (defun jai-ts-mode-doc--format (entry)
   "Format a hydrated ENTRY for documentation."
-  (let ((file (jai-ts-mode-entry-file entry)))
-    (string-join
-     (delq nil
-           (list (if (equal (jai-ts-mode-entry-kind entry) "procedure_declaration")
-                     (jai-ts-mode-doc-signature entry)
-                   (or (jai-ts-mode-entry-display entry) (string-trim (jai-ts-mode-entry-summary entry))))
-                 (jai-ts-mode-entry-doc entry)
-                 (and file (propertize (file-name-nondirectory file) 'face 'shadow))))
-     "\n")))
+  (let* ((file (jai-ts-mode-entry-file entry))
+         (code (if (equal (jai-ts-mode-entry-kind entry) "procedure_declaration")
+                   (jai-ts-mode-doc-signature entry)
+                 (jai-ts-mode-doc--fontify
+                  (or (jai-ts-mode-entry-display entry)
+                      (string-trim (jai-ts-mode-entry-summary entry)))))))
+    (concat (jai-ts-mode-doc--with-comment code (jai-ts-mode-entry-doc entry))
+            (when file (concat "\n" (propertize (file-name-nondirectory file) 'face 'shadow))))))
 
 (defun jai-ts-mode-doc--text (entries)
   "Format ENTRIES only when every overload is still available."

@@ -92,10 +92,11 @@ Use delimiter state even when an unfinished call parses as an ERROR."
                       (entries (jai-ts-mode-eldoc--entries (car call))))
             (let ((doc (and (not (cdr entries)) (jai-ts-mode-entry-doc (car entries)))))
               (funcall callback
-                       (concat (mapconcat (lambda (entry)
-                                            (apply #'jai-ts-mode-doc-signature entry (cdr call)))
-                                          entries "\n")
-                               (when doc (concat "\n" doc))))
+                       (jai-ts-mode-doc--with-comment
+                        (mapconcat (lambda (entry)
+                                     (apply #'jai-ts-mode-doc-signature entry (cdr call)))
+                                   entries "\n")
+                        doc))
               t)))))))
 
 (provide 'jai-ts-mode-eldoc)

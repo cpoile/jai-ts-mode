@@ -65,7 +65,7 @@ f :: (using v: V) { run(count = 1); }"))
       (should (equal '("found") (all-completions "fou" (nth 2 capf))))
       (dolist (suffix '("" "nd"))
         (insert suffix)
-        (should (equal "found: int;\nField.\nLib.jai"
+        (should (equal "found: int;\n\nField.\nLib.jai"
                        (with-current-buffer (funcall doc "found") (buffer-string)))))
       (let ((loc (xref-item-location (car (xref-backend-definitions 'jai-ts-mode "found")))))
         (should (string-suffix-p "Lib.jai" (xref-file-location-file loc)))

@@ -19,7 +19,7 @@
     (let ((text (jai-ts-mode-test-eldoc
                  (concat "// Add values.\nf :: (a: int, b := 2) -> int { return a; }\n"
                          "main :: () { f(" call "); }"))))
-      (should (equal text "f :: (a: int, b := 2) -> int\nAdd values."))
+      (should (equal text "f :: (a: int, b := 2) -> int\n\nAdd values."))
       (should (eq (get-text-property (string-match "b :=" text) 'face text)
                   'eldoc-highlight-function-argument)))))
 
