@@ -22,7 +22,7 @@
 
 (defun jai-ts-mode-context--type (type locals &optional namespace node)
   "Resolve TYPE in LOCALS and NAMESPACE, without pointer dereferencing."
-  (when (and type (not (string-prefix-p "*" type)))
+  (let ((jai-ts-mode-types--implicit-deref nil))
     (jai-ts-mode-types--resolve type namespace locals 0 nil node)))
 
 (defun jai-ts-mode-context--initializer (pos)
@@ -69,7 +69,9 @@ Resolve the qualifier independently and verify the selected enum member."
                        (and type (equal (jai-ts-mode-entry-kind entry) "const_declaration")
                             (string-search "." type)))
              (jai-ts-mode-context--enum-value entry origin))
-        (and operand (not type) (jai-ts-mode-types--expression operand locals 0 0)))))
+        (when (and operand (not type))
+          (let ((jai-ts-mode-types--implicit-deref nil))
+            (jai-ts-mode-types--expression operand locals 0 0))))))
 
 (defun jai-ts-mode-context--operand (lhs locals)
   "Prefer the declared type of LHS to its implicitly dereferenced members."
@@ -144,9 +146,8 @@ Resolve the qualifier independently and verify the selected enum member."
                   ;; Only an explicit type argument proves an enum.  A value
                   ;; argument can carry implicit pointer indirections.
                   (let ((arg (jai-ts-mode-call-generic entry call type 0)))
-                    (when (and (consp arg) (stringp (car arg))
-                               (not (string-prefix-p "*" (car arg))))
-                      (jai-ts-mode-types--argument arg locals 0 call))))
+                    (when (and (consp arg) (stringp (car arg)))
+                      (jai-ts-mode-context--type (car arg) locals nil call))))
                  (t (jai-ts-mode-context--type type (jai-ts-mode-types--locals entry)
                                                origin (jai-ts-mode-types--local-node entry))))
                 answers)))

@@ -286,12 +286,15 @@ An independent #if is not evidence that another alias is hidden."
             (push (cons (car binding) nil) locals))))
       locals)))
 
+(defvar jai-ts-mode-types--implicit-deref t
+  "Allow implicit dereferencing for member access, including through aliases.")
+
 (defun jai-ts-mode-types--aggregate (entry ns indices)
   "Share repeated branches of a promotion graph during a single request."
   (let* ((jai-ts-mode-types--memo (or jai-ts-mode-types--memo (make-hash-table :test #'equal)))
          (jai-ts-mode-types--views (or jai-ts-mode-types--views (make-hash-table :test #'equal)))
          (key (list (jai-ts-mode-entry-file entry) (jai-ts-mode-entry-pos entry) ns indices
-                    (length jai-ts-mode-types--path)))
+                    (length jai-ts-mode-types--path) jai-ts-mode-types--implicit-deref))
          (hit (gethash key jai-ts-mode-types--memo 'unknown)))
     (cond ((not (eq hit 'unknown)) hit)
           ;; Different type arguments can produce exponentially many paths
@@ -320,7 +323,9 @@ An independent #if is not evidence that another alias is hidden."
                (jai-ts-mode-types--resolve (jai-ts-mode-types--declared-type entry) origin locals
                                            indices nil (jai-ts-mode-types--local-node entry)))
               ((zerop indices)
-               (let* ((direct (jai-ts-mode-types--members entry))
+               ;; A using field is a receiver, even in a value initializer.
+               (let* ((jai-ts-mode-types--implicit-deref t)
+                      (direct (jai-ts-mode-types--members entry))
                       (using (seq-some #'jai-ts-mode-entry-using direct))
                       (scope (and using (jai-ts-mode-types--nested-scope (cons direct origin))))
                       ;; Sibling promotions share one lexical environment.
@@ -426,7 +431,10 @@ MODE `siblings' also lets a field type refer to another field's type."
 (defun jai-ts-mode-types--qualified (names namespace locals &optional base node)
   "Look up NAMES through imports or nested types, starting at BASE if given.
 Promotions change the head's namespace, never the caller's type arguments."
-  (let* ((head (unless base (pop names)))
+  ;; Qualifiers and using receivers permit implicit dereference even
+  ;; when the final type is required to be a non-pointer enum.
+  (let* ((jai-ts-mode-types--implicit-deref t)
+         (head (unless base (pop names)))
          (promoted (and head node (not namespace) (not (assoc head locals))
                         (jai-ts-mode-using-selection head node)))
          (entries
@@ -1089,6 +1097,7 @@ NODE is the source site of the type, for imports in enclosing blocks."
         (setq type (substring type (match-end 0)) indices (1- indices)))
       (let ((case-fold-search nil))
         (cond
+         ((and (not jai-ts-mode-types--implicit-deref) (string-prefix-p "*" type)) nil)
          ((and (zerop indices) (string-match jai-ts-mode-types--array-prefix type))
           (jai-ts-mode-types--builtin
            (if (equal (string-trim (match-string 1 type)) "..") "Resizable_Array" "Array_View_64")
@@ -1104,11 +1113,15 @@ NODE is the source site of the type, for imports in enclosing blocks."
           (jai-ts-mode-types--builtin "Any_Struct"))
          (t
           (let* ((parts (jai-ts-mode-types--qualified-parts type))
-                 (base (jai-ts-mode-types--resolve-head (or (car parts) type) namespace locals
-                                                        (if parts 0 indices) call node))
+                 (base (let ((jai-ts-mode-types--implicit-deref
+                              (or jai-ts-mode-types--implicit-deref (consp (cdr parts)))))
+                         (jai-ts-mode-types--resolve-head (or (car parts) type) namespace locals
+                                                          (if parts 0 indices) call node)))
                  (tail (cdr parts)))
             (while (and base tail)
               (pcase-let* ((`(,name . ,args) (pop tail))
+                           (jai-ts-mode-types--implicit-deref
+                            (or jai-ts-mode-types--implicit-deref (consp tail)))
                            (target (jai-ts-mode-types--qualified (list name) nil locals base)))
                 ;; Only the final bare type can be an open procedure parameter.
                 (setq base (and target (jai-ts-mode-types--specialize
@@ -1126,7 +1139,8 @@ NODE is the source site of the type, for imports in enclosing blocks."
            (unless args (jai-ts-mode-types--actual scope (cdr actual) indices))
          (when-let* ((target
                       (if (or arg actual)
-                          (when-let* ((base
+                          (when-let* ((jai-ts-mode-types--implicit-deref t)
+                                      (base
                                        (cond ((eq arg :unresolved) nil)
                                              (arg (jai-ts-mode-types--argument
                                                    arg (nth 2 call) (nth 3 call) (nth 1 call)))
@@ -1249,12 +1263,13 @@ Check locals, promotions and enclosing parameters before SHARED or the index."
 
 (defun jai-ts-mode-types--selection (expr locals depth &optional shared)
   "Select EXPR's declarations and their namespace, without filtering calls."
-  (pcase (treesit-node-type expr)
-    ("identifier" (jai-ts-mode-types--select (jai-ts-mode--identifier expr) expr locals shared))
-    ((or "member_expression" "member_type")
-     (jai-ts-mode-types--select-member
-      expr (jai-ts-mode-types--expression (jai-ts-mode-types--receiver-node expr)
-                                          locals 0 (1+ depth))))))
+  (let ((jai-ts-mode-types--implicit-deref t))
+    (pcase (treesit-node-type expr)
+      ("identifier" (jai-ts-mode-types--select (jai-ts-mode--identifier expr) expr locals shared))
+      ((or "member_expression" "member_type")
+       (jai-ts-mode-types--select-member
+        expr (jai-ts-mode-types--expression (jai-ts-mode-types--receiver-node expr)
+                                            locals 0 (1+ depth)))))))
 
 (defun jai-ts-mode-types--callee (call locals &optional shared)
   "Return (ENTRIES . NAMESPACE) for CALL before overload selection."
@@ -1281,7 +1296,10 @@ PARTIAL retains signatures with required arguments still to enter."
      ((equal (jai-ts-mode-entry-kind entry) "struct_declaration")
       (jai-ts-mode-types--resolve (treesit-node-text node t) nil locals indices nil node))
      ((eq generic :unresolved) nil)
-     (generic (jai-ts-mode-types--argument generic locals depth node))
+     (generic
+      (when (or jai-ts-mode-types--implicit-deref
+                (<= (length (cdr (jai-ts-mode-call--type-pattern result))) indices))
+        (jai-ts-mode-types--argument generic locals depth node)))
      (t (jai-ts-mode-types--resolve
          result (jai-ts-mode-types--origin entry namespace)
          (jai-ts-mode-types--locals entry) indices
@@ -1363,7 +1381,8 @@ Never use the assignment operator or guess from a unique operator name."
         ("unary_expression"
          (pcase (treesit-node-text (field node "operator") t)
            ("<<" (recur (field node "operand") (1+ indices)))
-           ("*" (recur (field node "operand") (max 0 (1- indices))))))
+           ("*" (when (or jai-ts-mode-types--implicit-deref (> indices 0))
+                  (recur (field node "operand") (max 0 (1- indices)))))))
         ((and "member_expression" (guard (jai-ts-mode-index-child node "postfix_dereference")))
          (recur (field node "object") (1+ indices)))
         ((or "array_type" "pointer_type" "parameterized_type" "member_type")

@@ -124,10 +124,12 @@ send :: (color: Color = .Red) {}"))
   (jai-ts-mode-test-project
       '(("app.jai" . "M :: #import \"Zones\";
 Zone :: enum { Caller; }
+Ptr :: *Zone;
 f :: () {
     M.show(.|);
     M.take(Zone, .|);
     M.take(*Zone, .|);
+    M.take(Ptr, .|);
     M.fake(.|);
     M.choose(.|);
     z: Zone; M.shadow(z, .|);
@@ -143,10 +145,49 @@ choose :: (zone := Zone.UTC) {}
 choose :: (zone := Other.UTC) {}"))
     (should (equal (jai-ts-mode-test-candidates) '("UTC")))
     (should (equal (jai-ts-mode-test-candidates) '("Caller")))
-    (dotimes (_ 4) (should-not (jai-ts-mode-test-candidates)))
+    (dotimes (_ 5) (should-not (jai-ts-mode-test-candidates)))
     (with-current-buffer (find-file-noselect (expand-file-name "modules/Zones.jai" root))
       (jai-ts-mode)
       (should (equal (jai-ts-mode-test-candidates) '("UTC"))))))
+
+(ert-deftest jai-ts-mode-context-pointer-alias ()
+  "Implicit dereference is allowed for member access but not enum values."
+  (with-temp-buffer
+    (insert "Color :: enum { Red; }
+Ptr :: *Color; Alias :: Ptr;
+take :: (arg: Alias) {}
+f :: (ptr: Alias) { ptr.R|; ptr = .R|; take(.R|); ptr.R|; }")
+    (delay-mode-hooks (jai-ts-mode))
+    (let ((jai-ts-mode-types--memo (make-hash-table :test #'equal)))
+      (should (equal (jai-ts-mode-test-candidates) '("Red")))
+      (should-not (jai-ts-mode-test-candidates))
+      (should-not (jai-ts-mode-test-candidates))
+      (should (equal (jai-ts-mode-test-candidates) '("Red"))))))
+
+(ert-deftest jai-ts-mode-context-pointer-qualifier ()
+  "Dereference a qualifier, preserving pointer depth of its selected type."
+  (pcase-dolist (`(,source . ,expected)
+                 '(("x: s.Shade = .|;" "GREEN") ("take(s.Shade, .|);" "GREEN")
+                   ("y: b.T = .|;" "GLOBAL") ("using s; z: Shade = .|;" "GREEN")
+                   ("x: Box(*Palette).T.Shade = .|;" "GREEN")
+                   ("o: Outer(*Palette); o.shade = .|;" "GREEN")
+                   ("o: Outer(*Palette); o.ptr = .|;")
+                   ("x: Holder = .{tint = .|};" "GREEN")
+                   ("using s; ptr: Ptr = .|;") ("sp: s.Ptr = .|;")
+                   ("if ptr(Shade) == .| {}") ("v: Shade; if *v == .| {}")
+                   ("q := p; if q == .| {}") ("if (p) == .| {}") ("if get() == .| {}")))
+    (with-temp-buffer
+      (insert "Shade :: enum { GLOBAL; }
+Palette :: struct { Shade :: enum { GREEN; } Ptr :: *Shade; tint: Shade; }
+Holder :: struct { using inner: *Palette; }
+Outer :: struct ($T: Type) { shade: T.Shade; ptr: T.Ptr; }
+Box :: struct(T: Type) {}
+get :: () -> *Shade {}
+ptr :: ($T: Type) -> *T {}
+take :: ($T: Type, value: T) {}
+f :: (s: *Palette, b: *Box(Shade), p: *Shade) { " source " }")
+      (delay-mode-hooks (jai-ts-mode))
+      (ert-info (source) (should (equal (jai-ts-mode-test-candidates) expected))))))
 
 (provide 'jai-ts-mode-context-test)
 ;;; jai-ts-mode-context-test.el ends here
