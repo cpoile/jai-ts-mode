@@ -72,10 +72,11 @@ continues consuming positional arguments until the next named argument."
                 always (jai-ts-mode-call--compatible
                         (jai-ts-mode-call--known-type value locals) (nth 3 param)))))
 
-(declare-function jai-ts-mode-types-narrow "jai-ts-mode-types" (matches args locals call))
+(declare-function jai-ts-mode-types-narrow "jai-ts-mode-types" (matches args locals call &optional selected))
 
-(defun jai-ts-mode-call-filter (entries call locals &optional complete)
+(defun jai-ts-mode-call-filter (entries call locals &optional complete selected)
   "Verify all ENTRIES before narrowing overloads with known arguments.
+Preserve SELECTED's namespace when comparing formal types.
 For COMPLETE calls require non-default parameters.  Eldoc also needs
 signatures whose remaining arguments the user has yet to enter."
   (when (jai-ts-mode-index-hydrate-entries entries t)
@@ -96,7 +97,7 @@ signatures whose remaining arguments the user has yet to enter."
         (cond ((not matches) entries)
               ((and args (cdr matches))
                (require 'jai-ts-mode-types)
-               (jai-ts-mode-types-narrow matches args locals call))
+               (jai-ts-mode-types-narrow matches args locals call selected))
               (t (mapcar #'car matches)))))))
 
 (defun jai-ts-mode-call--type-pattern (type)

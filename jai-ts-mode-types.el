@@ -171,8 +171,9 @@ Arguments are interpreted in the caller's scope, including outer bindings."
         (setq scope (jai-ts-mode-types--instance-origin scope)))
       (if found (cdr found) namespace))))
 
-(defun jai-ts-mode-types--source-origin (entry namespace)
-  (let* ((view (or (and jai-ts-mode-types--views (gethash namespace jai-ts-mode-types--views))
+(defun jai-ts-mode-types--source-origin (entry namespace &optional view)
+  "Locate ENTRY's source scope in NAMESPACE, preferring an explicit VIEW."
+  (let* ((view (or view (and jai-ts-mode-types--views (gethash namespace jai-ts-mode-types--views))
                    (and jai-ts-mode-index-typing
                         (nth 4 (cdr (assoc namespace jai-ts-mode-index--snapshots))))))
          (root (or (jai-ts-mode-index-module-of entry view)
@@ -415,13 +416,28 @@ MODE `siblings' also lets a field type refer to another field's type."
                 (jai-ts-mode-types--initializer (jai-ts-mode-types--local-node entry) 0 0))))))
     (jai-ts-mode-types--specialize entry ns 0)))
 
+(defun jai-ts-mode-types--promoted-type-p (entry)
+  "Whether promoted ENTRY can denote a type rather than a value."
+  (pcase (jai-ts-mode-entry-kind entry)
+    ((or "enum_declaration" "struct_declaration" "import") t)
+    ("const_declaration" (and (jai-ts-mode-index-hydrate entry)
+                              (jai-ts-mode-entry-alias-p entry)))))
+
 (defun jai-ts-mode-types--qualified (names namespace locals &optional base node)
-  "Look up NAMES through imports or nested types, starting at BASE if given."
-  (let ((entries (unless base
-                   (let ((head (pop names)))
-                     (if (jai-ts-mode-types--instance-p namespace)
-                         (jai-ts-mode-types--nested head namespace)
-                       (jai-ts-mode-types--lookup head namespace locals node))))))
+  "Look up NAMES through imports or nested types, starting at BASE if given.
+Promotions change the head's namespace, never the caller's type arguments."
+  (let* ((head (unless base (pop names)))
+         (promoted (and head node (not namespace) (not (assoc head locals))
+                        (jai-ts-mode-using-selection head node)))
+         (entries
+          (cond (base nil)
+                (promoted
+                 (setq namespace (cdr promoted))
+                 (when (and (length= (car promoted) 1)
+                            (jai-ts-mode-types--promoted-type-p (caar promoted)))
+                   (car promoted)))
+                ((jai-ts-mode-types--instance-p namespace) (jai-ts-mode-types--nested head namespace))
+                (t (jai-ts-mode-types--lookup head namespace locals node)))))
     (while (and names (or base (length= entries 1)))
       (let ((entry (car entries)) (name (pop names)))
         (if-let* ((file (and entry (jai-ts-mode-index--entry-current-p entry)
@@ -628,9 +644,7 @@ For MODE `instance', require an annotated operand and retain its bindings."
   (when-let* (((not (or (eq (jai-ts-mode-entry-scope entry) 'member)
                          (jai-ts-mode-index-branch entry))))
               (type))
-    (let* ((file (jai-ts-mode-entry-file entry))
-           (root (jai-ts-mode-index-module-of entry view))
-           (origin (when (or root (not (equal file buffer-file-name))) (list 'inside root file))))
+    (let ((origin (jai-ts-mode-types--source-origin entry nil view)))
       (jai-ts-mode-types--nominal type origin (jai-ts-mode-types--locals entry)
                                   (jai-ts-mode-types--local-node entry) actual nil
                                   (jai-ts-mode-entry-parameters entry)))))
@@ -639,39 +653,29 @@ For MODE `instance', require an annotated operand and retain its bindings."
   "Resolve PARAM's type in ENTRY's declaration scope."
   (jai-ts-mode-types--signature-nominal entry (or (nth 6 param) (nth 3 param)) view))
 
-(defun jai-ts-mode-types--call-view (call locals)
-  "Find the view that supplies CALL's overloads, including module aliases."
-  (let ((fn (treesit-node-child-by-field-name call "function")))
-    (if (equal (treesit-node-type fn) "member_expression")
-        (when-let* ((obj (treesit-node-child-by-field-name fn "object"))
-                    ((equal (treesit-node-type obj) "identifier"))
-                    ;; A promoted field may shadow a global module alias.
-                    (entries (car (jai-ts-mode-types--select (jai-ts-mode--identifier obj) obj locals)))
-                    ((length= entries 1))
-                    (root (jai-ts-mode-index-target (car entries))))
-          (jai-ts-mode-types--view (cons 'module root)))
-      (let ((imports (jai-ts-mode-index-local-imports call)))
-        (if (and imports (gethash (jai-ts-mode--identifier fn) imports)) imports
-          (jai-ts-mode-types--view nil))))))
+(defun jai-ts-mode-types--call-view (call locals &optional selected)
+  "Find the declaration view for CALL, retaining SELECTED's promotion scope.
+A qualified factory must have a module receiver.  A method cannot fall
+through to the caller's global overloads."
+  (let* ((fn (treesit-node-child-by-field-name call "function"))
+         (direct (equal (treesit-node-type fn) "identifier"))
+         (name (and direct (jai-ts-mode--identifier fn)))
+         (scope (cdr (or selected (and direct (jai-ts-mode-types--select name fn locals))))))
+    (cond
+     ((eq (car-safe scope) 'module) (jai-ts-mode-types--view scope))
+     ((equal (treesit-node-type fn) "member_expression")
+      (when-let* ((obj (treesit-node-child-by-field-name fn "object"))
+                  ((equal (treesit-node-type obj) "identifier"))
+                  (entries (car (jai-ts-mode-types--select (jai-ts-mode--identifier obj) obj locals)))
+                  ((length= entries 1))
+                  (root (jai-ts-mode-index-target (car entries))))
+        (jai-ts-mode-types--view (cons 'module root))))
+     (t (let ((imports (jai-ts-mode-index-local-imports call)))
+          (if (and imports name (gethash name imports)) imports
+            (jai-ts-mode-types--view nil)))))))
 
 (defvar jai-ts-mode-types--resolving-call nil
   "Prevent recursive call narrowing while identifying a factory result.")
-
-(defun jai-ts-mode-types--explicit-argument (type locals call indices &optional nominal)
-  "Resolve a type supplied at CALL, including a promoted alias like My_Bucket.
-Use the same scope for member completion and NOMINAL overload matching."
-  (let* ((head (jai-ts-mode-types--type-head (string-trim type) nil))
-         (name (car (nth 1 head)))
-         (promoted (and name (not (assoc name locals))
-                        (when-let* ((members (jai-ts-mode-using-members call (treesit-node-start call))))
-                          (gethash name members))))
-         (scope (cdr promoted)))
-    ;; A value or an ambiguous promotion must mask unrelated global types.
-    (when (or (not promoted)
-              (and (length= (car promoted) 1)
-                   (memq (caar promoted) (jai-ts-mode-types--nested name scope))))
-      (if nominal (jai-ts-mode-types--nominal type scope locals call t)
-        (jai-ts-mode-types--resolve type scope locals indices nil call)))))
 
 (defun jai-ts-mode-types--dependent-nominal (entry names view call locals)
   "Resolve a two-part dependent return such as table.Value_Type."
@@ -700,7 +704,7 @@ An unsupported signature or stale declaration must prevent consensus."
             (cond
              ((eq generic :unresolved) nil)
              ((stringp (car generic))
-              (jai-ts-mode-types--explicit-argument (car generic) locals call 0 t))
+              (jai-ts-mode-types--nominal (car generic) nil locals call t))
              ((consp (car generic))
               (jai-ts-mode-types--struct-argument (car generic) 0 locals call t))
              (generic
@@ -722,11 +726,13 @@ a method in the caller's global scope."
                         (treesit-node-check call 'has-error))))
               (fn (treesit-node-child-by-field-name call "function"))
               (jai-ts-mode-types--resolving-call t)
-              (view (jai-ts-mode-types--call-view call locals))
+              (selected (if (equal (treesit-node-type fn) "identifier")
+                            (jai-ts-mode-types--select (jai-ts-mode--identifier fn) fn locals)
+                          (list nil)))
+              (view (jai-ts-mode-types--call-view call locals selected))
               (entries
                (pcase (treesit-node-type fn)
-                 ("identifier"
-                  (car (jai-ts-mode-types--select (jai-ts-mode--identifier fn) fn locals)))
+                 ("identifier" (car selected))
                  ("member_expression"
                   (jai-ts-mode-index-call-entries
                    (jai-ts-mode--identifier (treesit-node-child-by-field-name fn "member")) view))))
@@ -736,7 +742,7 @@ a method in the caller's global scope."
                         always (and (equal (jai-ts-mode-entry-kind e) "procedure_declaration")
                                     (not (eq (jai-ts-mode-entry-scope e) 'member))
                                     (not (jai-ts-mode-index-branch e)))))
-              (matches (jai-ts-mode-call-filter entries call locals t)))
+              (matches (jai-ts-mode-call-filter entries call locals t selected)))
     (let ((types (delete-dups
                   (cl-loop for e in matches
                            collect (jai-ts-mode-types--factory-result e call slot view locals)))))
@@ -750,7 +756,7 @@ a method in the caller's global scope."
     (jai-ts-mode-types--call-nominal
      call (jai-ts-mode-visible-locals call (treesit-node-start call)) (cdr slot))))
 
-(defun jai-ts-mode-types-narrow (matches args locals call)
+(defun jai-ts-mode-types-narrow (matches args locals call &optional selected)
   "Prefer matching struct overloads, retaining unproven candidates.
 Eliminate a mismatch only when this argument provides an exact match.
 If different arguments rule out every overload, retain the original set."
@@ -771,7 +777,7 @@ If different arguments rule out every overload, retain the original set."
                                                                (any alnum "_")) type)))
                        2))
                   (actual (jai-ts-mode-types--operand value locals)))
-        (unless view (setq view (jai-ts-mode-types--call-view call locals)))
+        (unless view (setq view (jai-ts-mode-types--call-view call locals selected)))
         (let (matched conflicts)
           (pcase-dolist (`(,entry . ,pairs) matches)
             (when-let* ((param (car (rassq value pairs)))
@@ -990,9 +996,7 @@ storage layout and does not specify the element type of a Jai array."
 (defun jai-ts-mode-types--masked-p (name node locals)
   "Check for a local NAME even when its binding or promotion is ambiguous."
   (or (assoc name locals)
-      (when-let* ((node)
-                  (using (jai-ts-mode-using-members node (treesit-node-start node))))
-        (gethash name using))))
+      (jai-ts-mode-using-selection name node)))
 
 (defun jai-ts-mode-types--builtin-value (node locals)
   "Resolve compiler values without evaluating a platform or running Jai."
@@ -1024,8 +1028,7 @@ Never infer a layout from the members used on the result."
               (args (jai-ts-mode-call--arguments call))
               ((and (length= args 1) (not (caar args))))
               (arg (cdar args)))
-    (let* ((members (jai-ts-mode-using-members call (treesit-node-start call)))
-           (entries (car (funcall select arg)))
+    (let* ((entries (car (funcall select arg)))
            (name (and (equal (treesit-node-type arg) "identifier") (jai-ts-mode--identifier arg)))
            (layout
             (cond
@@ -1033,15 +1036,14 @@ Never infer a layout from the members used on the result."
               (pcase (jai-ts-mode-entry-kind (car entries))
                 ("struct_declaration" "Type_Info_Struct")
                 ("enum_declaration" "Type_Info_Enum")))
-             ((and name (not entries) (not (assoc name locals)) (not (and members (gethash name members))))
+             ((and name (not entries) (not (jai-ts-mode-types--masked-p name call locals)))
               (pcase name
                 ((or "int" "s8" "s16" "s32" "s64" "u8" "u16" "u32" "u64") "Type_Info_Integer")
                 ((or "float" "float32" "float64") "Type_Info_Float")
                 ("string" "Type_Info_String")
                 ((or "bool" "void" "Type") "Type_Info"))))))
       ;; Ambiguous promotions deliberately have an empty entry list.
-      (when (and layout (not (assoc "type_info" locals))
-                 (not (and members (gethash "type_info" members))))
+      (when (and layout (not (jai-ts-mode-types--masked-p "type_info" call locals)))
         (jai-ts-mode-types--builtin layout)))))
 
 (defun jai-ts-mode-types--consensus (types)
@@ -1198,7 +1200,7 @@ distinct type variables are supported, never constraints or value slots."
 Bound the number of distinct branches even if every overload differs."
   (let ((arg (car binding)) (indices (cdr binding)))
     (if (stringp arg)
-        (jai-ts-mode-types--explicit-argument arg locals node indices)
+        (jai-ts-mode-types--resolve arg nil locals indices nil node)
       (let* ((jai-ts-mode-types--arguments (or jai-ts-mode-types--arguments
                                                (make-hash-table :test #'equal)))
              ;; A struct pattern's result also depends on which formal
@@ -1240,11 +1242,36 @@ Bound the number of distinct branches even if every overload differs."
 Check locals, promotions and enclosing parameters before SHARED or the index."
   (if (assoc name locals)
       (list (jai-ts-mode-types--lookup name nil locals))
-    (or (when-let* ((table (and node (jai-ts-mode-using-members node (treesit-node-start node)))))
-          (gethash name table))
+    (or (jai-ts-mode-using-selection name node)
         (list (or (and node (not (jai-ts-mode-declaration-name-p node))
                        (jai-ts-mode-types--enclosing-parameter name node))
                   (jai-ts-mode-types--lookup name nil nil node shared))))))
+
+(defun jai-ts-mode-types--selection (expr locals depth &optional shared)
+  "Select EXPR's declarations and their namespace, without filtering calls."
+  (pcase (treesit-node-type expr)
+    ("identifier" (jai-ts-mode-types--select (jai-ts-mode--identifier expr) expr locals shared))
+    ((or "member_expression" "member_type")
+     (jai-ts-mode-types--select-member
+      expr (jai-ts-mode-types--expression (jai-ts-mode-types--receiver-node expr)
+                                          locals 0 (1+ depth))))))
+
+(defun jai-ts-mode-types--callee (call locals &optional shared)
+  "Return (ENTRIES . NAMESPACE) for CALL before overload selection."
+  (if (equal (treesit-node-type call) "parameterized_type")
+      (when-let* ((head (treesit-node-child call 0 t))
+                  (selected (jai-ts-mode-types--selection head locals 0))
+                  ((length= (car selected) 1))
+                  ((equal (jai-ts-mode-entry-kind (caar selected)) "struct_declaration")))
+        selected)
+    (jai-ts-mode-types--selection (treesit-node-child-by-field-name call "function")
+                                  locals 0 shared)))
+
+(defun jai-ts-mode-types-call (call locals &optional partial shared)
+  "Return hydrated declarations for CALL in LOCALS, optionally using SHARED.
+PARTIAL retains signatures with required arguments still to enter."
+  (let ((selected (jai-ts-mode-types--callee call locals shared)))
+    (jai-ts-mode-call-filter (car selected) call locals (not partial) selected)))
 
 (defun jai-ts-mode-types--result (entry namespace node locals indices depth slot)
   "Resolve one call or read operator result in its declaring scope."
@@ -1325,11 +1352,7 @@ Never use the assignment operator or guess from a unique operator name."
         ((recur (expr &optional subscripts)
            (jai-ts-mode-types--expression expr locals (or subscripts indices) (1+ depth)))
          (field (expr key) (treesit-node-child-by-field-name expr key))
-         (select (expr)
-           (if (equal (treesit-node-type expr) "identifier")
-               (jai-ts-mode-types--select (jai-ts-mode--identifier expr) expr locals)
-             (when (equal (treesit-node-type expr) "member_expression")
-               (jai-ts-mode-types--select-member expr (recur (field expr "object") 0))))))
+         (select (expr) (jai-ts-mode-types--selection expr locals depth)))
       (pcase (treesit-node-type node)
         ("parenthesized_expression"
          (jai-ts-mode-types--expression (jai-ts-mode-types--inner node) locals indices (1+ depth) slot))
@@ -1358,7 +1381,7 @@ Never use the assignment operator or guess from a unique operator name."
                 ;; Compare resolved declarations, since two files can use
                 ;; the same spelling for different private return types.
                 (types (delete-dups
-                        (cl-loop for e in (jai-ts-mode-call-filter (car selected) node locals t)
+                        (cl-loop for e in (jai-ts-mode-call-filter (car selected) node locals t selected)
                                  ;; A void overload cannot provide a receiver.
                                  ;; A callback alias has an unknown return and
                                  ;; must prevent inference from one branch.
@@ -1426,13 +1449,16 @@ Never use the assignment operator or guess from a unique operator name."
       (setq node (treesit-node-parent node)))
     (jai-ts-mode-index--table (car (jai-ts-mode-types--expression receiver locals 0 0)))))
 
+(defun jai-ts-mode-types--receiver-node (expr)
+  "Return the receiver of a member expression or qualified type EXPR."
+  (if (equal (treesit-node-type expr) "member_type")
+      (treesit-node-child expr 0 t)
+    (treesit-node-child-by-field-name expr "object")))
+
 (defun jai-ts-mode-types-member-entries (id locals)
   "Resolve the explicit receiver of parsed member ID in LOCALS."
-  (let* ((expr (treesit-node-parent id))
-         (receiver (if (equal (treesit-node-type expr) "member_type")
-                       (treesit-node-child expr 0 t)
-                     (treesit-node-child-by-field-name expr "object"))))
-    (car (jai-ts-mode-types--expression receiver locals 0 0))))
+  (car (jai-ts-mode-types--expression
+        (jai-ts-mode-types--receiver-node (treesit-node-parent id)) locals 0 0)))
 
 (defun jai-ts-mode-types-lookup (name node &optional shared)
   "Resolve NAME at NODE, using SHARED for global reference candidates."

@@ -4,6 +4,7 @@
 
 (require 'jai-ts-mode-index)
 
+(declare-function jai-ts-mode-types--lookup "jai-ts-mode-types" (name namespace locals &optional node shared))
 (declare-function jai-ts-mode-types--expression "jai-ts-mode-types" (node locals indices depth &optional slot))
 (declare-function jai-ts-mode-types--nested-scope "jai-ts-mode-types" (base &optional mode))
 
@@ -45,8 +46,8 @@
                 (<= (treesit-node-start body) (treesit-node-start parent))
                 (< pos (treesit-node-end parent)))))))
 
-(defun jai-ts-mode-using--receiver (decl)
-  "Resolve a local identifier or field path at DECL, before later shadowing."
+(defun jai-ts-mode-using--receiver (decl &optional name)
+  "Resolve DECL before later shadowing, optionally for a single NAME."
   (let* ((jai-ts-mode-using--resolving t)
          (var (jai-ts-mode-index-child decl "variable_declaration"))
          (binding (or var (when-let* ((alias (jai-ts-mode-index-child decl "const_declaration"))
@@ -64,16 +65,26 @@
                (or (not binding)
                    (= 1 (cl-count-if #'jai-ts-mode-declaration-name-p
                                      (treesit-node-children binding t)))))
-      (if (and var (not (treesit-node-child-by-field-name var "type")))
-          (when-let* ((value (treesit-node-child-by-field-name var "value")))
-            (jai-ts-mode-types--expression
-             value (jai-ts-mode-visible-locals value (treesit-node-start value)) 0 0))
+      (cond
+       ;; A module already has an index.  Avoid flattening and reindexing
+       ;; its exports just to ask whether one name is promoted.
+       ((and name binding (not var))
+        (when-let* ((spec (jai-ts-mode-source-directive (jai-ts-mode-index--initializer binding expr)))
+                    (file (jai-ts-mode-index-resolve spec (jai-ts-mode-index-directory)))
+                    (scope (cons 'module file)))
+          (cons (jai-ts-mode-types--lookup name scope nil) scope)))
+       ((and var (not (treesit-node-child-by-field-name var "type")))
+        (when-let* ((value (treesit-node-child-by-field-name var "value")))
+          (jai-ts-mode-types--expression
+           value (jai-ts-mode-visible-locals value (treesit-node-start value)) 0 0)))
+       (t
         (let ((locals (jai-ts-mode-visible-locals root (treesit-node-end decl))))
           (when (assoc (jai-ts-mode--identifier root) locals)
-            (jai-ts-mode-types--expression expr locals 0 0)))))))
+            (jai-ts-mode-types--expression expr locals 0 0))))))))
 
-(defun jai-ts-mode-using-members (node pos)
+(defun jai-ts-mode-using-members (node pos &optional only)
   "Map promoted names at POS in NODE's procedure to (ENTRIES . NAMESPACE).
+When ONLY is supplied, consider only that name.
 An empty ENTRIES list masks a global when promotions are ambiguous."
   (when-let* (((and node (not jai-ts-mode-using--resolving)))
               (owner (jai-ts-mode--runtime-owner node))
@@ -86,12 +97,13 @@ An empty ENTRIES list masks a global when promotions are ambiguous."
         (when-let* (((jai-ts-mode-using--visible-p decl body pos))
                     (filter (jai-ts-mode-index-using decl))
                     ((or (eq filter t) (member (car filter) '("only" "except"))))
-                    (base (jai-ts-mode-using--receiver decl)))
+                    ((or (not only) (jai-ts-mode-index--allowed filter only)))
+                    (base (jai-ts-mode-using--receiver decl only)))
           ;; An unqualified field needs the same nested aliases as a.b.
           (let ((scope (or (jai-ts-mode-types--nested-scope base) (cdr base))))
             (maphash
              (lambda (name entries)
-               (when (jai-ts-mode-index--allowed filter name)
+               (when (if only (equal name only) (jai-ts-mode-index--allowed filter name))
                  (puthash name
                           (if (or (gethash name table)
                                   (and (cdr entries)
@@ -107,6 +119,11 @@ An empty ENTRIES list masks a global when promotions are ambiguous."
                           table)))
              (jai-ts-mode-index--table (car base))))))
       (unless (zerop (hash-table-count table)) table))))
+
+(defun jai-ts-mode-using-selection (name node)
+  "Return the promoted binding of NAME at NODE, including ambiguity."
+  (when-let* ((node) (table (jai-ts-mode-using-members node (treesit-node-start node) name)))
+    (gethash name table)))
 
 (defun jai-ts-mode-using-view (view node pos)
   "Overlay promotions at POS near NODE without mutating the shared VIEW."

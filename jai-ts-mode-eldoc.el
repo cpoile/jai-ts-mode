@@ -87,7 +87,7 @@ Use delimiter state even when an unfinished call parses as an ERROR."
     (seq-filter
      #'jai-ts-mode-doc-callable-p
      (if (equal (treesit-node-type call) "call_expression")
-         (jai-ts-mode-targets-call call locals t)
+         (jai-ts-mode-types-call call locals t)
        ;; Unfinished calls can be siblings of local declarations in ERROR.
        (jai-ts-mode-index-hydrate-entries
         (cond (member (jai-ts-mode-types-lookup name callee))

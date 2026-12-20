@@ -143,7 +143,7 @@ Use an absolute local path for custom build layouts."
 
 (cl-defstruct (jai-ts-mode-entry (:constructor jai-ts-mode-entry-create))
   name kind file pos line column summary scope spec using parameters result returns doc type module display
-  (members :unknown) (version jai-ts-mode-index--source-version))
+  (members :unknown) (version jai-ts-mode-index--source-version) alias-p)
 
 (defun jai-ts-mode-index-branch (entry)
   "Return the source interval of ENTRY's conditional member scope, if any."
@@ -359,8 +359,17 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                              (end (min (treesit-node-end node) eol (+ 240 start))))
                         (string-trim (if (and (= bol start) (= end eol)) summary
                                        (buffer-substring-no-properties start end))))))
+           ;; Remember whether a constant can name a type.  A typed value
+           ;; can also have a type string, but it cannot serve as an alias.
+           (value (if (and (eq value :unknown) (equal kind "const_declaration"))
+                      (jai-ts-mode-index--initializer node id) value))
            (type (unless (or proc (equal kind "struct_declaration"))
                    (jai-ts-mode-index--entry-type node id kind value)))
+           (alias (and type (equal kind "const_declaration")
+                       (not (member (treesit-node-type value)
+                                    '("struct_literal" "array_literal" "cast_expression")))
+                       (let ((annotation (treesit-node-child-by-field-name node "type")))
+                         (or (not annotation) (equal (treesit-node-text annotation t) "Type")))))
            (callback (and type (member kind '("parameter" "variable_declaration"))
                           (string-match-p (rx bos (or "(" "#type")) type)
                           (jai-ts-mode-index--callback node)))
@@ -395,6 +404,7 @@ VALUE is the matching initializer, or :unknown outside a source scan."
               (jai-ts-mode-entry-summary entry) summary
               (jai-ts-mode-entry-display entry) display
               (jai-ts-mode-entry-type entry) type
+              (jai-ts-mode-entry-alias-p entry) alias
               (jai-ts-mode-entry-parameters entry) parameters
               (jai-ts-mode-entry-returns entry) returns
               (jai-ts-mode-entry-result entry) result-text

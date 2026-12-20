@@ -112,15 +112,14 @@ Resolve the qualifier independently and verify the selected enum member."
                             (treesit-node-child-by-field-name type "type") type) t)
      (jai-ts-mode-visible-locals result (treesit-node-start result)) nil result)))
 
-(declare-function jai-ts-mode-targets-call "jai-ts-mode-targets" (call locals &optional partial shared))
-
 (defun jai-ts-mode-context--argument (expr args locals)
   "Resolve the type expected at EXPR in ARGS if all signatures agree."
-  (require 'jai-ts-mode-targets)
   (let* ((call (treesit-node-parent args))
-         (entries (jai-ts-mode-targets-call call locals (treesit-node-check call 'has-error)))
+         (selected (jai-ts-mode-types--callee call locals))
+         (entries (jai-ts-mode-call-filter (car selected) call locals
+                                           (not (treesit-node-check call 'has-error)) selected))
          (actuals (and entries (jai-ts-mode-call--arguments call expr)))
-         (view (and actuals (jai-ts-mode-types--call-view call locals)))
+         (view (and actuals (jai-ts-mode-types--call-view call locals selected)))
          answers)
     (catch 'unknown
       (dolist (entry entries)
@@ -135,9 +134,7 @@ Resolve the qualifier independently and verify the selected enum member."
                         (car (cl-find expr pairs :key #'cdr :test #'treesit-node-eq))))
                (type (nth 3 param))
                (head (and type (car (nth 1 (jai-ts-mode-types--type-head type nil)))))
-               (file (jai-ts-mode-entry-file entry))
-               (root (jai-ts-mode-index-module-of entry view))
-               (origin (when (or root (not (equal file buffer-file-name))) (list 'inside root file))))
+               (origin (jai-ts-mode-types--source-origin entry (cdr selected) view)))
           (unless (and param (not (nth 2 param))) (throw 'unknown nil))
           (push (cond
                  ((and (not type) (nth 5 param))
