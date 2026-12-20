@@ -697,6 +697,9 @@ falls back to Tree-sitter for the entire file.  Affects new scans only."
     (modify-syntax-entry ?\" "\"" table)
     (modify-syntax-entry ?\\ "\\" table)
     (modify-syntax-entry ?_ "w" table)
+    ;; Jai includes these in identifiers, even non-breaking spaces that
+    ;; `forward-comment' would otherwise skip between tokens.
+    (modify-syntax-entry '(#xA0 . #x10FFFF) "w" table)
     (modify-syntax-entry ?/ ". 124b" table)
     (modify-syntax-entry ?* ". 23n" table)
     (modify-syntax-entry ?\n "> b" table)
@@ -706,12 +709,19 @@ falls back to Tree-sitter for the entire file.  Affects new scans only."
 
 (defconst jai-ts-mode-index--fast-keywords
   '("using" "if" "ifx" "for" "while" "defer" "return"
+    "break" "continue" "remove" "push_context" "operator" "cast" "xx"
     "struct" "enum" "enum_flags" "union" "case" "else"
     "inline" "no_inline" "true" "false" "null")
   "Keywords that cannot start an identifier declaration.")
 
 (defsubst jai-ts-mode-index--fast-ws ()
-  (forward-comment (point-max)))
+  (let ((start (point)))
+    (forward-comment (point-max))
+    ;; An unfinished block comment can swallow all remaining declarations.
+    ;; A line comment at EOF returns t, not an integer nesting depth.
+    (when (and (eobp) (< start (point))
+               (integerp (nth 4 (parse-partial-sexp start (point)))))
+      (throw 'jai-fast-fallback :fallback))))
 
 ;; Accept a small subset of complete declarations.  In particular, never
 ;; search ahead for a semicolon or opening brace: it could belong to the
@@ -804,13 +814,17 @@ falls back to Tree-sitter for the entire file.  Affects new scans only."
 (defun jai-ts-mode-index--fast-proc ()
   "Read a procedure with a body or a foreign binding."
   (jai-ts-mode-index--fast-take "\\(?:inline\\|no_inline\\)\\_>")
-  (let* ((start (1+ (point)))
-         (end (jai-ts-mode-index--fast-balanced ?\( ?\))))
-    (save-excursion
-      (goto-char start)
-      (jai-ts-mode-index--fast-ws)
-      (unless (or (= (point) (1- end)) (re-search-forward "[:=]" (1- end) t))
-        (throw 'jai-fast-fallback :fallback))))
+  ;; A parenthesized constant followed by a standalone block also fits
+  ;; this shape.  Only accept complete, simple parameter lists.
+  (jai-ts-mode-index--fast-expect ?\()
+  (unless (eq (char-after) ?\))
+    (let ((more t))
+      (while more
+        (jai-ts-mode-index--fast-id)
+        (jai-ts-mode-index--fast-expect ?:)
+        (jai-ts-mode-index--fast-type)
+        (setq more (jai-ts-mode-index--fast-take ",")))))
+  (jai-ts-mode-index--fast-expect ?\))
   ;; A named return can have a default literal before the real body.
   ;; Only accept simple types immediately followed by a body or #foreign.
   (when (jai-ts-mode-index--fast-take "->")
@@ -876,6 +890,7 @@ falls back to Tree-sitter for the entire file.  Affects new scans only."
           (jai-ts-mode-index--fast-body)
           (setq kind "enum_declaration"))
          ((or (eq (char-after) ?\() (looking-at "\\(?:inline\\|no_inline\\)\\_>"))
+          (when using (throw 'jai-fast-fallback :fallback))
           (jai-ts-mode-index--fast-proc)
           (setq kind "procedure_declaration"))
          (t
@@ -912,11 +927,12 @@ Stop at EOF or a closing brace.  A BRANCH inherits the enclosing SCOPE."
       (when branch (throw 'jai-fast-fallback :fallback))
       ;; Do not skip arbitrary text before '{': a single-statement
       ;; consequence such as push_context can introduce its own block.
-      (unless (jai-ts-mode-index--fast-take "!?[A-Za-z_][A-Za-z_0-9]*")
-        (throw 'jai-fast-fallback :fallback))
+      (jai-ts-mode-index--fast-take "!")
+      (unless (jai-ts-mode-index--fast-take "\\(?:true\\|false\\)\\_>")
+        (jai-ts-mode-index--fast-id))
       (when (jai-ts-mode-index--fast-take "[=!]=")
-        (unless (jai-ts-mode-index--fast-take "\\.?[A-Za-z_][A-Za-z_0-9]*")
-          (throw 'jai-fast-fallback :fallback)))
+        (jai-ts-mode-index--fast-take "\\.")
+        (jai-ts-mode-index--fast-id))
       (jai-ts-mode-index--fast-expect ?\{)
       (setq entries (jai-ts-mode-index--fast-range file scope entries t))
       (jai-ts-mode-index--fast-expect ?\})
@@ -942,7 +958,9 @@ Stop at EOF or a closing brace.  A BRANCH inherits the enclosing SCOPE."
           (catch 'jai-fast-fallback
             ;; These constructs can affect delimiter matching or cause
             ;; Tree-sitter to recover declarations inside skipped bodies.
-            (when (re-search-forward "#\\(?:string\\|asm\\)\\_>\\|@[a-zA-Z0-9_]*[^a-zA-Z0-9_ \t\r\n]\\|\\_<ifx\\_>" nil t)
+            ;; A non-ASCII heredoc tag may directly follow #string,
+            ;; without an Emacs word boundary.
+            (when (re-search-forward "#\\(?:string\\|asm\\)\\|@[a-zA-Z0-9_]*[^a-zA-Z0-9_ \t\r\n]\\|\\_<ifx\\_>" nil t)
               (throw 'jai-fast-fallback :fallback))
             (condition-case nil
                 (progn

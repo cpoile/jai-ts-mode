@@ -10,6 +10,8 @@
     "// αβ\n#scope_module\nusing,except(x, y) Lib :: #import,file \"l.jai\";"
     "#if FLAG { #scope_file; x :: 1; } else { y :: 2; } z :: 3;"
     "foo :: (a: int) -> int #foreign \"foo\"; foo :: () {}"
+    "foo :: (/* before */ a /* after */ : int) {} // trailing comment"
+    "foo :: (/* empty */) {} /* trailing comment */"
     "#import,string \"ignored\";"
     "")
   "Inputs that should stay on the fast path.")
@@ -24,6 +26,19 @@
     "#if FLAG push_context ctx { x :: 1; }"
     "x :, y := a();"
     "x :: 1; f :: () {"
+    "x :: 1; /* outer /* inner */ y :: 2;"
+    "x :: 1; /* #scope_file; y :: 2;"
+    "x :: 1; \u00a0y :: 2;"
+    "x\u2003 :: 1;"
+    "break :: 1;"
+    "using xx;"
+    "using foo :: (a: int) { hidden :: 2; }"
+    "f :: (a: ) { found :: 1; }"
+    "f :: (a: int, .. X) { found :: 1; }"
+    "#if xx { found :: 2; }"
+    "flag :: (a == b) { found :: 2; }"
+    "flag :: (a /* : */) { found :: 2; }"
+    "f :: () { a :: #stringα\n } hidden :: 2; y :: () {\nα\n; }"
     "x :: 1; #if FLAG { y :: 2;"
     "x :: 1; #import \"unterminated"
     "x :: 1; #load \"missing.jai\""
@@ -54,8 +69,9 @@
       (dolist (jai-ts-mode-index-fast-scan '(nil t))
         (jai-ts-mode-index--with-scratch
           (cl-loop for source in jai-ts-mode-test--scan-ambiguous
-                   for simple in (append jai-ts-mode-test--scan-simple
-                                         jai-ts-mode-test--scan-simple)
+                   for i from 0
+                   for simple = (nth (% i (length jai-ts-mode-test--scan-simple))
+                                     jai-ts-mode-test--scan-simple)
                    do (dolist (text (list source simple))
                         (ert-info (text)
                           (write-region text nil file nil 'silent)
@@ -76,6 +92,8 @@
 (ert-deftest jai-ts-mode-scanner-completion-through-import ()
   (dolist (jai-ts-mode-index-fast-scan '(nil t))
     (dolist (source '("f :: () { // {\n }\nforgotten :: 1;\ng :: () { // }\n }"
+                      "flag :: (a == b) { forgotten :: 1; }"
+                      "forgotten :: 1; f :: () { s :: #stringα\n } forbidden :: 2; g :: () {\nα\n; }"
                       "forgotten :: 1; using "
                       "forgotten :: 1\n#scope_file;\nforbidden :: 2;"
                       "forgotten :: 1; foo :: () -> value: Foo = .{} { forbidden :: 2; }"))
