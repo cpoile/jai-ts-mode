@@ -89,6 +89,41 @@
                 (when-let* ((entry (car (jai-ts-mode-index-get s table))))
                   (jai-ts-mode-completion--annotation entry))))))))
 
+(defun jai-ts-mode-completion--pad (name fixed)
+  "Insert the gaps of FIXED in NAME, retaining the declaration's case."
+  (let ((pos 0))
+    (while (string-match jai-ts-mode--identifier-gap fixed pos)
+      (let ((i (match-beginning 0)))
+        (setq name (concat (substring name 0 i) (match-string 0 fixed) (substring name i))
+              pos (match-end 0))))
+    name))
+
+(defun jai-ts-mode-completion--aligned (node pos)
+  "Complete an aligned identifier at POS, retaining its typed padding."
+  (let* ((start (treesit-node-start node))
+         (end (max pos (treesit-node-end node)))
+         (raw (buffer-substring-no-properties start end))
+         (gap-end (string-match "[^\\\\ \t\n\r\v\f]*\\'" raw))
+         (fixed (substring raw 0 gap-end))
+         (canonical (lambda (s) (replace-regexp-in-string jai-ts-mode--identifier-gap "" s t t)))
+         (prefix (funcall canonical fixed))
+         (cap (jai-ts-mode-completion--symbols start end)))
+    (when cap
+      (let* ((props (nthcdr 3 cap))
+             (doc (plist-get props :company-doc-buffer))
+             (annotation (plist-get props :annotation-function))
+             ;; Only the part up to the last alignment is fixed.  Leave the
+             ;; final segment to the frontend's usual completion style.
+             (names (let ((completion-regexp-list nil))
+                      (all-completions prefix (nth 2 cap)))))
+        (when names
+          (list start end
+                (cl-loop for s in names when (> (length s) (length prefix))
+                         collect (jai-ts-mode-completion--pad s fixed))
+                :exclusive 'no
+                :company-doc-buffer (lambda (s) (funcall doc (funcall canonical s)))
+                :annotation-function (lambda (s) (funcall annotation (funcall canonical s)))))))))
+
 (defun jai-ts-mode-completion-at-point ()
   "Complete visible bindings, namespaces and source paths at point."
   (let ((jai-ts-mode-index-typing t))
@@ -98,13 +133,25 @@
           (widen)
           (let* ((state (syntax-ppss)) (end (point))
                  (node (treesit-node-at (max (point-min) (1- end)) 'jai))
-                 (kind (treesit-node-type node)))
+                 (kind (treesit-node-type node))
+                 (id (if (eq (char-before) ?.) (treesit-node-at end 'jai) node)))
             (cond
              ((or (nth 4 state) (member kind '("heredoc_body" "line_comment" "comment"))
                   (and (equal kind "block_comment") (< end (treesit-node-end node)))) nil)
              ((equal kind "string") (jai-ts-mode-completion--path (treesit-node-start node) end))
              ((and (nth 3 state) (not (equal kind "identifier"))) (jai-ts-mode-completion--path (nth 8 state) end))
-             (t (skip-syntax-backward "w_")
+             ((and (equal (treesit-node-type id) "identifier")
+                   (<= (treesit-node-start id) end (treesit-node-end id))
+                   (save-excursion (goto-char (treesit-node-end id))
+                                   (search-backward "\\" (treesit-node-start id) t)))
+              (jai-ts-mode-completion--aligned id end))
+             ((and (memq (char-before) '(?\\ ?\s ?\t ?\n ?\r ?\v ?\f))
+                   (progn (skip-chars-backward " \t\n\r\v\f") (eq (char-before) ?\\)))
+              (let ((id (treesit-node-at (max (point-min) (- (point) 2)) 'jai)))
+                (when (and (equal (treesit-node-type id) "identifier")
+                           (= (treesit-node-end id) (1- (point))))
+                  (jai-ts-mode-completion--aligned id end))))
+             (t (goto-char end) (skip-syntax-backward "w_")
                 (when (or (< (point) end) (eq (char-before) ?.))
                   (jai-ts-mode-completion--symbols
                    (point) (save-excursion (goto-char end) (skip-syntax-forward "w_") (point))))))))))))

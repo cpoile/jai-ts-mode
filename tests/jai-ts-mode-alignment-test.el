@@ -110,5 +110,44 @@ f :: (using v: S) {
                  (jai-ts-mode-inference-test "S :: struct { file\\    _indices: int; }
 f :: (s: S) { s.| }"))))
 
+(ert-deftest jai-ts-mode-alignment-typed-completion ()
+  (dolist (prefix '("file\\ _i" "file\\    _i" "fi\\\tle\\ _i" "file\\\n  _i" "file\\_i" "file\\ "))
+    (with-temp-buffer
+      (insert "S :: struct { file_indices: int; }\nf :: (v: S) { v." prefix "; }")
+      (jai-ts-mode)
+      (backward-char 3)
+      (let* ((cap (jai-ts-mode-completion-at-point))
+             (candidate (if (string-suffix-p " " prefix)
+                            (concat prefix "_indices") (concat prefix "ndices")))
+             (props (nthcdr 3 cap)))
+        (should cap)
+        (should (equal (buffer-substring-no-properties (car cap) (cadr cap)) prefix))
+        (should (equal (all-completions prefix (nth 2 cap)) (list candidate)))
+        (should (funcall (plist-get props :annotation-function) candidate))
+        (should (buffer-live-p (funcall (plist-get props :company-doc-buffer) candidate)))
+        (completion-at-point)
+        (should (looking-back (regexp-quote candidate) (line-beginning-position 0)))))))
+
+(ert-deftest jai-ts-mode-alignment-mid-symbol ()
+  (dolist (text '("|file\\ _indices" "fi|le\\ _indices" "file\\| _indices" "file\\ _i|n\\ dices"))
+    (with-temp-buffer
+      (insert "S :: struct { file_indices: int; }\nf :: (v: S) { v." text "; }")
+      (jai-ts-mode)
+      (search-backward "|") (delete-char 1)
+      (let ((before (buffer-string)))
+        (completion-at-point)
+        (should (equal before (buffer-string)))))))
+
+(ert-deftest jai-ts-mode-alignment-candidate-case ()
+  (let ((completion-ignore-case t))
+    (should (equal '("File\\ _indices" "file\\ _indices")
+                   (jai-ts-mode-inference-test
+                    "S :: struct { file: int; File_indices, file_indices: int; }
+f :: (v: S) { v.fILE\\ |; }")))))
+
+(ert-deftest jai-ts-mode-alignment-local-completion ()
+  (should (equal '("my\\ _local")
+                 (jai-ts-mode-inference-test "f :: () { my_local := 1; my\\ _l|; }"))))
+
 (provide 'jai-ts-mode-alignment-test)
 ;;; jai-ts-mode-alignment-test.el ends here
