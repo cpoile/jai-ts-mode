@@ -419,13 +419,14 @@ outer identity for that case, but never treat it as a concrete argument."
      (t
       (let* ((instance (jai-ts-mode-types--struct-instance
                         entry scope text caller locals nil node))
-             (args (and instance
+             (args (and instance (not (eq mode 'instance))
                         (cl-loop for (_ . binding) in (jai-ts-mode-types--instance-bindings instance)
                                  for arg = (jai-ts-mode-types--nominal-binding
                                             instance binding 'argument depth params)
                                  unless arg return nil
                                  collect arg))))
-        (cond (args (append id (list args)))
+        (cond ((eq mode 'instance) (and instance (append id (list instance))))
+              (args (append id (list args)))
               ((eq mode t) id)))))))
 
 (defvar jai-ts-mode-types--nominal-remaining nil
@@ -434,6 +435,7 @@ outer identity for that case, but never treat it as a concrete argument."
 (defun jai-ts-mode-types--nominal (type namespace locals node &optional mode depth params)
   "Identify a struct by pointer depth, file, position and type arguments.
 MODE is nil for formals, t for actuals or `argument' for a type argument.
+Use `instance' to retain the argument scopes for struct pattern inference.
 PARAMS are procedure bindings which may shadow names inside applications."
   (cond
    ((not type) nil)
@@ -494,7 +496,7 @@ PARAMS are procedure bindings which may shadow names inside applications."
 (defvar jai-ts-mode-types--resolving-operand nil
   "Prevent a receiver initializer from recursively narrowing field arguments.")
 
-(defun jai-ts-mode-types--operand-declaration (node locals)
+(defun jai-ts-mode-types--operand-declaration (node locals mode)
   "Resolve a unique annotated value in its own lexical or aggregate scope."
   (let* ((member (equal (treesit-node-type node) "member_expression"))
          (name (unless member (jai-ts-mode--identifier node)))
@@ -515,14 +517,15 @@ PARAMS are procedure bindings which may shadow names inside applications."
       (if-let* ((type (jai-ts-mode-types--declared-type entry)))
           (jai-ts-mode-types--nominal
            type (jai-ts-mode-types--origin entry (cdr selected))
-           (jai-ts-mode-types--locals entry) (jai-ts-mode-types--local-node entry) t)
-        (when (and (not jai-ts-mode-types--resolving-operand)
+           (jai-ts-mode-types--locals entry) (jai-ts-mode-types--local-node entry) mode)
+        (when (and (eq mode t) (not jai-ts-mode-types--resolving-operand)
                    (eq (jai-ts-mode-entry-scope entry) 'local)
                    (equal (jai-ts-mode-entry-kind entry) "variable_declaration"))
           (jai-ts-mode-types--initializer-nominal (jai-ts-mode-types--local-node entry)))))))
 
-(defun jai-ts-mode-types--operand (node locals)
-  "Identify an annotated operand, accounting for address and dereference."
+(defun jai-ts-mode-types--operand (node locals &optional mode)
+  "Identify an operand, accounting for address and dereference.
+For MODE `instance', require an annotated operand and retain its bindings."
   (let ((delta 0))
     (while (pcase (treesit-node-type node)
              ("parenthesized_expression" (setq node (jai-ts-mode-types--inner node)))
@@ -538,11 +541,11 @@ PARAMS are procedure bindings which may shadow names inside applications."
     (when-let* ((base
                  (pcase (treesit-node-type node)
                    ((or "identifier" "member_expression")
-                    (jai-ts-mode-types--operand-declaration node locals))
+                    (jai-ts-mode-types--operand-declaration node locals (or mode t)))
                    ((or "cast_expression" "struct_literal")
                     (jai-ts-mode-types--nominal
                      (treesit-node-text (treesit-node-child-by-field-name node "type") t)
-                     nil locals node t))))
+                     nil locals node (or mode t)))))
                 ((>= (+ delta (car base)) 0)))
       (cons (+ delta (car base)) (cdr base)))))
 
@@ -897,6 +900,41 @@ NODE is the source site of the type, for imports in enclosing blocks."
 (defvar jai-ts-mode-types--arguments nil
   "Results of generic argument inference shared by nested calls in one request.")
 
+(defun jai-ts-mode-types--pattern-slot (instance name others)
+  "Find NAME in a struct pattern of distinct type variables not bound by OTHERS."
+  (let ((variable (concat "$" name)) seen slot)
+    (catch 'invalid
+      (pcase-dolist (`(,key . ,arg) (jai-ts-mode-types--instance-bindings instance))
+        (unless (and (stringp arg) (string-match-p (rx bos "$" (+ (any alnum "_")) eos) arg)
+                     (not (member arg seen))
+                     (not (and others (jai-ts-mode-call--binding others (substring arg 1)))))
+          (throw 'invalid nil))
+        (push arg seen)
+        (when (equal arg variable) (setq slot key)))
+      slot)))
+
+(defun jai-ts-mode-types--struct-argument (pattern indices locals call)
+  "Resolve a type variable in a direct struct PATTERN such as Box($T).
+Require the same declaration and pointer depth on both sides.  Only
+distinct type variables are supported, never constraints or value slots."
+  (pcase-let ((`(,entry ,param ,name ,value) pattern))
+    (when-let* (((equal (treesit-node-type call) "call_expression"))
+                ;; Navigation can retain a sole declaration even when the
+                ;; call is invalid.  Do not infer a result from it.
+                ((not (treesit-node-check call 'has-error)))
+                (params (jai-ts-mode-entry-parameters entry))
+                (pairs (jai-ts-mode-call--match params (jai-ts-mode-call--arguments call)))
+                ((jai-ts-mode-call--viable-p params pairs locals t))
+                (view (jai-ts-mode-types--call-view call locals))
+                (formal (jai-ts-mode-types--signature-nominal entry (nth 3 param) view 'instance))
+                (template (nth 3 formal))
+                (slot (jai-ts-mode-types--pattern-slot template name (remq param params)))
+                (actual (jai-ts-mode-types--operand value locals 'instance))
+                (instance (nth 3 actual))
+                ((equal (butlast formal) (butlast actual)))
+                (binding (assoc slot (jai-ts-mode-types--instance-bindings instance))))
+      (jai-ts-mode-types--actual instance (cdr binding) indices))))
+
 (defun jai-ts-mode-types--argument (binding locals depth node)
   "Infer BINDING once per subscript count and remaining recursion depth.
 Bound the number of distinct branches even if every overload differs."
@@ -905,11 +943,19 @@ Bound the number of distinct branches even if every overload differs."
         (jai-ts-mode-types--resolve arg nil locals indices nil node)
       (let* ((jai-ts-mode-types--arguments (or jai-ts-mode-types--arguments
                                                (make-hash-table :test #'equal)))
-             (key (list (treesit-node-start arg) (treesit-node-end arg) indices depth))
+             ;; A struct pattern's result also depends on which formal
+             ;; matched and which of its type arguments the result uses.
+             (key (if (consp arg)
+                      (list 'struct (jai-ts-mode-entry-file (car arg))
+                            (jai-ts-mode-entry-pos (car arg)) (nth 2 arg)
+                            (treesit-node-start node) indices depth)
+                    (list (treesit-node-start arg) (treesit-node-end arg) indices depth)))
              (cached (gethash key jai-ts-mode-types--arguments 'unknown)))
         (cond ((not (eq cached 'unknown)) cached)
               ((< (hash-table-count jai-ts-mode-types--arguments) 128)
-               (puthash key (jai-ts-mode-types--expression arg locals indices (1+ depth))
+               (puthash key (if (consp arg)
+                                (jai-ts-mode-types--struct-argument arg indices locals node)
+                              (jai-ts-mode-types--expression arg locals indices (1+ depth)))
                         jai-ts-mode-types--arguments)))))))
 
 (require 'jai-ts-mode-using)

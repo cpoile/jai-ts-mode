@@ -61,14 +61,23 @@ f :: (s: string, a: [..] Item, v: []Item) {
       (should (equal '(("app.jai" 1 17)) (jai-ts-mode-test-targets "ok")))
       (should (length= (jai-ts-mode-test-targets "ok" t) 2)))))
 
-(ert-deftest jai-ts-mode-builtin-isolation ()
-  (dolist (expr '("bad(b)[0]" "bad(b).data[0]" "a.data[0][1]" "missing.data" "s.data" "a.data[0].bad" "a.unknown"))
+(ert-deftest jai-ts-mode-builtin-struct-pattern ()
+  (dolist (expr '("items(b)[0]" "items(b).data[0]" "items(any)[0]" "items(any).data[0]"))
     (jai-ts-mode-test-project
         `(("app.jai" . ,(concat "Item :: struct { ok: int; }
 T :: struct { wrong: int; }
 Box :: struct (U: Type) {}
-bad :: (b: Box($T)) -> []T {}
-f :: (b: Box(Item), a: [..] Item, s: string) { " expr ".| }"))
+items :: (b: Box($T)) -> []T {}
+f :: (b: Box(Item), any: Box) { " expr ".| }"))
+          ("sdk/modules/Preload.jai" . ,jai-ts-mode-builtin-preload))
+      (should (equal (jai-ts-mode-test-candidates)
+                     (unless (string-search "any" expr) '("ok")))))))
+
+(ert-deftest jai-ts-mode-builtin-isolation ()
+  (dolist (expr '("a.data[0][1]" "missing.data" "s.data" "a.data[0].bad" "a.unknown"))
+    (jai-ts-mode-test-project
+        `(("app.jai" . ,(concat "Item :: struct { ok: int; }
+f :: (a: [..] Item, s: string) { " expr ".| }"))
           ("sdk/modules/Preload.jai" . ,jai-ts-mode-builtin-preload))
       (should-not (jai-ts-mode-test-candidates))))
   (jai-ts-mode-test-project

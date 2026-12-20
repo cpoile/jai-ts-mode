@@ -61,6 +61,15 @@ continues consuming positional arguments until the next named argument."
               ((string-match-p numeric actual) (string-match-p numeric expected))
               (t t)))))
 
+(defun jai-ts-mode-call--viable-p (params pairs locals check-arity)
+  "Check matched PAIRS against PARAMS, including required slots if CHECK-ARITY."
+  (and (not (eq pairs :invalid))
+       (or (not check-arity)
+           (cl-loop for p in params always (or (nth 2 p) (nth 5 p) (assq p pairs))))
+       (cl-loop for (param . value) in pairs
+                always (jai-ts-mode-call--compatible
+                        (jai-ts-mode-call--known-type value locals) (nth 3 param)))))
+
 (declare-function jai-ts-mode-types-narrow "jai-ts-mode-types" (matches args locals call))
 
 (defun jai-ts-mode-call-filter (entries call locals &optional complete)
@@ -80,14 +89,7 @@ signatures whose remaining arguments the user has yet to enter."
               (cl-loop for entry in entries
                        for params = (jai-ts-mode-entry-parameters entry)
                        for pairs = (jai-ts-mode-call--match params args)
-                       when (and (not (eq pairs :invalid))
-                                 (or (not check-arity)
-                                     (cl-loop for p in params
-                                              always (or (nth 2 p) (nth 5 p) (assq p pairs))))
-                                 (cl-loop for (param . value) in pairs
-                                          always (jai-ts-mode-call--compatible
-                                                  (jai-ts-mode-call--known-type value locals)
-                                                  (nth 3 param))))
+                       when (jai-ts-mode-call--viable-p params pairs locals check-arity)
                        collect (cons entry pairs))))
         (cond ((not matches) entries)
               ((and args (cdr matches))
@@ -106,7 +108,8 @@ signatures whose remaining arguments the user has yet to enter."
 
 (defun jai-ts-mode-call--binding (params name)
   "Find the parameter binding NAME and the depth of its type variable.
-Use :type for explicit type arguments, :unresolved for forms like Box($T)."
+Use :type for explicit type arguments and :struct for struct patterns.
+Return :unresolved for a shadowing variable with no supported binding."
   (let ((case-fold-search nil)
         (variable (rx "$" (* space) (literal name) (or eos (not (any alnum "_"))))))
     (cl-loop for param in params
@@ -115,13 +118,15 @@ Use :type for explicit type arguments, :unresolved for forms like Box($T)."
              return (if (equal type "Type") (cons param :type) :unresolved)
              else if (and type (string-match-p variable type))
              return (let ((pattern (jai-ts-mode-call--type-pattern type)))
-                      (if (equal (car pattern) (concat "$" name))
-                          (cons param (length (cdr pattern)))
-                        :unresolved)))))
+                      (cond ((equal (car pattern) (concat "$" name))
+                             (cons param (length (cdr pattern))))
+                            ((string-search "(" type) (cons param :struct))
+                            (t :unresolved))))))
 
 (defun jai-ts-mode-call-generic (entry call result indices)
   "Map a polymorphic RESULT to (ARGUMENT . SUBSCRIPTS) at CALL.
-ARGUMENT is a type spelling for $T: Type, an expression node otherwise.
+ARGUMENT is a type spelling for $T: Type, a struct pattern descriptor
+for Box($T), or an expression node for a directly inferred type.
 Return nil for a concrete return (including an unconsumed array)
 and :unresolved for a variable that cannot yield members.  Never look
 up such a variable as a global."
@@ -135,16 +140,23 @@ up such a variable as a global."
       ;; when following .data, never by looking up a global named T.
       (unless (string-match-p "a" wrappers consumed)
         (or (and (consp binding)
+                 ;; Multiple binders require unification, in either order.
+                 (not (and (cdr params)
+                           (jai-ts-mode-call--binding (remq (car binding) params) (car pattern))))
                  (when-let* ((value (jai-ts-mode-call--argument params call (car binding))))
-                   (if (eq (cdr binding) :type)
-                       (when-let* ((type (jai-ts-mode-index-type-argument value)))
-                         (cons type (- indices consumed)))
-                     ;; A subscript may take the address of its receiver
-                     ;; implicitly.  The actual operand is still a value.
-                     (let ((implicit (and (eq (car binding) (car params))
-                                          (= (cdr binding) 1)
-                                          (equal (treesit-node-type call) "index_expression"))))
-                       (cons value (+ (- indices consumed) (if implicit 0 (cdr binding))))))))
+                   (pcase (cdr binding)
+                     (:type
+                      (when-let* ((type (jai-ts-mode-index-type-argument value)))
+                        (cons type (- indices consumed))))
+                     (:struct
+                      (cons (list entry (car binding) (car pattern) value) (- indices consumed)))
+                     (offset
+                      ;; A subscript may take the address of its receiver
+                      ;; implicitly.  The actual operand is still a value.
+                      (let ((implicit (and (eq (car binding) (car params))
+                                           (= offset 1)
+                                           (equal (treesit-node-type call) "index_expression"))))
+                        (cons value (+ (- indices consumed) (if implicit 0 offset))))))))
             :unresolved)))))
 
 (defun jai-ts-mode-call-receiver (entry call name)
