@@ -1461,7 +1461,7 @@ Keep the observations too, including missing loads and duplicate aliases."
     (cons (treesit-node-start block) (treesit-node-end block))))
 
 (defun jai-ts-mode-index-position (entry)
-  "Use a moving position for lazy member lookup after a body edit."
+  "Track aggregate and import declarations across procedure body edits."
   (or (when-let* (jai-ts-mode-index-typing jai-ts-mode-index--locations
                   (marker (gethash entry jai-ts-mode-index--locations)))
         (marker-position marker))
@@ -1477,8 +1477,9 @@ Keep the observations too, including missing loads and duplicate aliases."
                 jai-ts-mode-index--locations (make-hash-table :test #'eq)
                 jai-ts-mode-index--fingerprint
                 (cons t (cl-loop for e in entries
-                                 do (when (member (jai-ts-mode-entry-kind e)
-                                                  '("struct_declaration" "enum_declaration"))
+                                 do (when (and (jai-ts-mode-entry-name e)
+                                               (member (jai-ts-mode-entry-kind e)
+                                                       '("struct_declaration" "enum_declaration" "import")))
                                       (puthash e (copy-marker (jai-ts-mode-entry-pos e))
                                                jai-ts-mode-index--locations))
                                  when (jai-ts-mode-entry-spec e)
@@ -1727,10 +1728,9 @@ Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
             (puthash key base jai-ts-mode-index--applications))
           base)))))
 
-(defun jai-ts-mode-index--load-arms (entry)
-  "Return the enclosing (IF-POSITION . ARM) pairs of a literal #load ENTRY."
-  (let ((node (treesit-node-at (jai-ts-mode-entry-pos entry) 'jai))
-        parent arms)
+(defun jai-ts-mode-index--conditional-arms (node)
+  "Return the enclosing static (IF-POSITION . ARM) pairs of NODE."
+  (let (parent arms)
     (while (setq parent (treesit-node-parent node))
       (when (and (equal (treesit-node-type parent) "static_if_statement")
                  (member (treesit-node-field-name node) '("consequence" "alternative")))
@@ -1738,17 +1738,23 @@ Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
       (setq node parent))
     arms))
 
+(defun jai-ts-mode-index--opposite-arm-p (entry arms)
+  "Whether ENTRY is in a branch incompatible with ARMS in the same file."
+  (let ((node (treesit-node-at (jai-ts-mode-index-position entry) 'jai)))
+    (cl-loop for (pos . arm) in (jai-ts-mode-index--conditional-arms node)
+             for match = (assq pos arms)
+             thereis (and match (not (equal arm (cdr match)))))))
+
 (defun jai-ts-mode-index--opposite-loads (load incoming loaders)
   "Find direct leaves opposite LOAD within its parsed parent file."
   (when-let* (((not (treesit-node-check (treesit-buffer-root-node 'jai) 'has-error)))
-              (arms (jai-ts-mode-index--load-arms load)))
+              (arms (jai-ts-mode-index--conditional-arms
+                     (treesit-node-at (jai-ts-mode-entry-pos load) 'jai))))
     (cl-loop for path being the hash-keys of incoming using (hash-values other)
              when (and (not (eq other :multiple))
                        (not (gethash path loaders))
                        (equal (jai-ts-mode-entry-file load) (jai-ts-mode-entry-file other))
-                       (cl-loop for (pos . arm) in (jai-ts-mode-index--load-arms other)
-                                for match = (assq pos arms)
-                                thereis (and match (not (equal arm (cdr match))))))
+                       (jai-ts-mode-index--opposite-arm-p other arms))
              collect path)))
 
 (defun jai-ts-mode-index--alternative-leaves (graph file)

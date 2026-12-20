@@ -174,6 +174,36 @@ Arguments are interpreted in the caller's scope, including outer bindings."
     (or (gethash namespace jai-ts-mode-types--overload-views)
         (puthash namespace (jai-ts-mode-index-view namespace) jai-ts-mode-types--overload-views))))
 
+(defun jai-ts-mode-types--branch-syntax-p (node arms)
+  "Accept only intact ARMS or a single incomplete dot at NODE during typing."
+  (or (not (treesit-node-check (treesit-buffer-root-node 'jai) 'has-error))
+      (when-let* ((part (jai-ts-mode--ancestor (treesit-node-at (caar arms) 'jai)
+                                                "static_if_statement")))
+        (or (not (treesit-node-check part 'has-error))
+            (when (and jai-ts-mode-index-typing (eq (char-before) ?.))
+              ;; Follow one path to ERROR.  A missing brace or any second
+              ;; error could have changed which branch owns a declaration.
+              (while (and part (not (equal (treesit-node-type part) "ERROR")))
+                (let ((bad (seq-filter (lambda (n) (treesit-node-check n 'has-error))
+                                       (treesit-node-children part))))
+                  (setq part (and (length= bad 1) (car bad)))))
+              (and part (= (treesit-node-end node) (1- (point)))
+                   (= (treesit-node-end part) (point))
+                   (memq (treesit-node-start part) (list (1- (point)) (treesit-node-start node)))))))))
+
+(defun jai-ts-mode-types--branch-imports (entries node)
+  "Exclude same-file import aliases in arms incompatible with NODE.
+An independent #if is not evidence that another alias is hidden."
+  (if-let* ((node) (entries)
+            ((cl-loop for e in entries
+                      always (and (equal (jai-ts-mode-entry-kind e) "import")
+                                  (equal (jai-ts-mode-entry-file e) buffer-file-name)
+                                  (jai-ts-mode-index--entry-current-p e))))
+            (arms (jai-ts-mode-index--conditional-arms node))
+            ((jai-ts-mode-types--branch-syntax-p node arms)))
+      (seq-remove (lambda (e) (jai-ts-mode-index--opposite-arm-p e arms)) entries)
+    entries))
+
 (defun jai-ts-mode-types--lookup (name namespace locals &optional node shared)
   "Resolve NAME without falling through a shadowing lexical binding."
   (if-let* ((binding (and (not namespace) (assoc name locals))))
@@ -195,7 +225,8 @@ Arguments are interpreted in the caller's scope, including outer bindings."
       (when jai-ts-mode-types--views (puthash namespace view jai-ts-mode-types--views))
       (if (and node (equal (treesit-node-field-name node) "function"))
           (jai-ts-mode-index-call-entries name view)
-        (jai-ts-mode-index-get name view)))))
+        (jai-ts-mode-types--branch-imports (jai-ts-mode-index-get name view)
+                                           (and (not namespace) node))))))
 
 (defvar jai-ts-mode-types--path nil)
 
