@@ -149,6 +149,15 @@ Arguments are interpreted in the caller's scope, including outer bindings."
     (when (or root (not (equal buffer-file-name (jai-ts-mode-entry-file entry))))
       (list 'inside root (jai-ts-mode-entry-file entry)))))
 
+(defvar jai-ts-mode-types--overload-views nil
+  "Index views shared only while comparing one set of overloads.")
+
+(defun jai-ts-mode-types--view (namespace)
+  "Share validated views across parameters, keeping block imports separate."
+  (if (not jai-ts-mode-types--overload-views) (jai-ts-mode-index-view namespace)
+    (or (gethash namespace jai-ts-mode-types--overload-views)
+        (puthash namespace (jai-ts-mode-index-view namespace) jai-ts-mode-types--overload-views))))
+
 (defun jai-ts-mode-types--lookup (name namespace locals &optional node shared)
   "Resolve NAME without falling through a shadowing lexical binding."
   (if-let* ((binding (and (not namespace) (assoc name locals))))
@@ -160,7 +169,7 @@ Arguments are interpreted in the caller's scope, including outer bindings."
     (let* ((imports (and node (not namespace) (jai-ts-mode-index-local-imports node)))
            (view (cond ((and imports (gethash name imports)) imports)
                        (shared shared)
-                       (t (jai-ts-mode-index-view namespace)))))
+                       (t (jai-ts-mode-types--view namespace)))))
       (when jai-ts-mode-types--views (puthash namespace view jai-ts-mode-types--views))
       (jai-ts-mode-index-get name view))))
 
@@ -327,6 +336,113 @@ MODE `siblings' also lets a field type refer to another field's type."
                 base nil))))
     (when (and (null names) (length= entries 1))
       (cons (car entries) namespace))))
+
+(defun jai-ts-mode-types--nominal (type namespace locals node &optional actual depth)
+  "Identify a struct by pointer depth, declaring file and source position.
+An ACTUAL argument may instantiate a generic struct.  A specialized
+formal is left unknown since its arguments could impose extra constraints."
+  (when (and type (< (or depth 0) 12))
+    (let* ((text (string-trim type))
+           (open (and actual (string-suffix-p ")" text) (string-search "(" text)))
+           (head (replace-regexp-in-string (rx (+ space)) "" (substring text 0 open))))
+      (when-let* (((not (and open (jai-ts-mode-types--qualified-parts text))))
+                  ((string-match (rx bos (group (* "*")) (group (+ (any alnum "_"))
+                                                        (* "." (+ (any alnum "_")))) eos) head))
+                  (stars (length (match-string 1 head)))
+                  (names (split-string (match-string 2 head) "\\."))
+                  ((not (and node (not namespace) (not (assoc (car names) locals))
+                             (jai-ts-mode-types--enclosing-parameter (car names) node))))
+                  (target (jai-ts-mode-types--qualified names namespace locals nil node))
+                  (entry (car target)))
+        (pcase (jai-ts-mode-entry-kind entry)
+          ("struct_declaration"
+           (list stars (jai-ts-mode-entry-file entry) (jai-ts-mode-index-position entry)))
+          ("const_declaration"
+           (when-let* ((alias (and (not open) (jai-ts-mode-types--declared-type entry)))
+                       (base (jai-ts-mode-types--nominal
+                              alias (jai-ts-mode-types--origin entry (cdr target))
+                              (jai-ts-mode-types--locals entry) (jai-ts-mode-types--local-node entry)
+                              actual (1+ (or depth 0)))))
+             (cons (+ stars (car base)) (cdr base)))))))))
+
+(defun jai-ts-mode-types--inner (node)
+  "Skip comments before a parenthesized expression."
+  (seq-find (lambda (n) (not (treesit-node-check n 'extra))) (treesit-node-children node t)))
+
+(defun jai-ts-mode-types--operand (node locals)
+  "Identify an annotated operand without recursively inferring other calls."
+  (let ((delta 0))
+    (while (member (treesit-node-type node) '("parenthesized_expression" "unary_expression"))
+      (if (equal (treesit-node-type node) "parenthesized_expression")
+          (setq node (jai-ts-mode-types--inner node))
+        (let ((op (treesit-node-text (treesit-node-child-by-field-name node "operator") t)))
+          (setq node (and (member op '("*" "<<")) (treesit-node-child-by-field-name node "operand"))
+                delta (+ delta (if (equal op "*") 1 -1))))))
+    (when-let* ((base
+                 (pcase (treesit-node-type node)
+                   ("identifier"
+                    (when-let* ((id (cdr (assoc (treesit-node-text node t) locals)))
+                                (decl (treesit-node-parent id))
+                                (kind (treesit-node-type decl))
+                                ((member kind '("parameter" "variable_declaration")))
+                                (type (jai-ts-mode-index--entry-type decl id kind :unknown)))
+                      (jai-ts-mode-types--nominal type nil (jai-ts-mode-visible-locals id (treesit-node-start id))
+                                                  id t)))
+                   ((or "cast_expression" "struct_literal")
+                    (jai-ts-mode-types--nominal
+                     (treesit-node-text (treesit-node-child-by-field-name node "type") t)
+                     nil locals node t))))
+                ((>= (+ delta (car base)) 0)))
+      (cons (+ delta (car base)) (cdr base)))))
+
+(defun jai-ts-mode-types--formal (entry param view)
+  "Resolve PARAM's type in ENTRY's declaration scope."
+  (when-let* (((not (eq (jai-ts-mode-entry-scope entry) 'member)))
+              (type (nth 3 param))
+              ((string-match (rx bos (* (or "*" space)) (group (+ (any alnum "_")))) type))
+              (head (match-string 1 type))
+              (params (jai-ts-mode-entry-parameters entry))
+              ;; Dependent and polymorphic names shadow global struct names.
+              ((not (or (assoc head params) (jai-ts-mode-call--binding params head)))))
+    (let* ((file (jai-ts-mode-entry-file entry))
+           (root (jai-ts-mode-index-module-of entry view))
+           (origin (when (or root (not (equal file buffer-file-name))) (list 'inside root file))))
+      (jai-ts-mode-types--nominal type origin (jai-ts-mode-types--locals entry)
+                                  (jai-ts-mode-types--local-node entry)))))
+
+(defun jai-ts-mode-types--call-view (call locals)
+  "Find the view that supplies CALL's overloads, including module aliases."
+  (let ((fn (treesit-node-child-by-field-name call "function")))
+    (if (equal (treesit-node-type fn) "member_expression")
+        (when-let* ((obj (treesit-node-child-by-field-name fn "object"))
+                    ((equal (treesit-node-type obj) "identifier"))
+                    (entries (jai-ts-mode-types--lookup (treesit-node-text obj t) nil locals obj))
+                    ((length= entries 1))
+                    (root (jai-ts-mode-index-target (car entries))))
+          (jai-ts-mode-types--view (cons 'module root)))
+      (let ((imports (jai-ts-mode-index-local-imports call)))
+        (if (and imports (gethash (treesit-node-text fn t) imports)) imports
+          (jai-ts-mode-types--view nil))))))
+
+(defun jai-ts-mode-types-narrow (matches args locals call)
+  "Prefer matching struct overloads, retaining unproven candidates.
+Eliminate a mismatch only when this argument provides an exact match.
+If different arguments rule out every overload, retain the original set."
+  (let ((jai-ts-mode-types--views (or jai-ts-mode-types--views (make-hash-table :test #'equal)))
+        (jai-ts-mode-types--overload-views (make-hash-table :test #'equal))
+        (entries (mapcar #'car matches))
+        view excluded)
+    (dolist (arg args)
+      (when-let* ((value (cdr arg)) (actual (jai-ts-mode-types--operand value locals)))
+        (unless view (setq view (jai-ts-mode-types--call-view call locals)))
+        (let (matched conflicts)
+          (pcase-dolist (`(,entry . ,pairs) matches)
+            (when-let* ((param (car (rassq value pairs)))
+                        ((not (nth 2 param)))
+                        (formal (and view (jai-ts-mode-types--formal entry param view))))
+              (if (equal actual formal) (setq matched t) (push entry conflicts))))
+          (when matched (setq excluded (nconc conflicts excluded))))))
+    (or (and excluded (seq-remove (lambda (e) (memq e excluded)) entries)) entries)))
 
 (defun jai-ts-mode-types--type-arguments (text)
   "Read (NAME . ARGUMENT) pairs from TEXT, or :invalid on a syntax error.
@@ -686,7 +802,7 @@ Check locals, promotions and enclosing parameters before SHARED or the index."
                  (cons entries (or (jai-ts-mode-types--nested-scope obj mode) (cdr obj))))))))
       (pcase (treesit-node-type node)
         ("parenthesized_expression"
-         (jai-ts-mode-types--expression (treesit-node-child node 0 t) locals indices (1+ depth) slot))
+         (jai-ts-mode-types--expression (jai-ts-mode-types--inner node) locals indices (1+ depth) slot))
         ("string" (when (zerop indices) (jai-ts-mode-types--builtin "Newstring")))
         ("index_expression" (recur (field node "object") (1+ indices)))
         ("unary_expression"

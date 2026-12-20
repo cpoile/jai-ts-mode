@@ -58,6 +58,8 @@ continues consuming positional arguments until the next named argument."
               ((string-match-p numeric actual) (string-match-p numeric expected))
               (t t)))))
 
+(declare-function jai-ts-mode-types-narrow "jai-ts-mode-types" (matches args locals call))
+
 (defun jai-ts-mode-call-filter (entries call locals)
   "Verify all ENTRIES before narrowing overloads with known arguments."
   (when (jai-ts-mode-index-hydrate-entries entries t)
@@ -67,16 +69,21 @@ continues consuming positional arguments until the next named argument."
             (seq-some (lambda (e) (and (jai-ts-mode-index-branch e)
                                        (not (equal (jai-ts-mode-entry-kind e) "procedure_declaration"))))
                       entries)) entries
-      (let ((args (jai-ts-mode-call--arguments call)))
-        (or (seq-filter
-             (lambda (entry)
-               (let ((pairs (jai-ts-mode-call--match (jai-ts-mode-entry-parameters entry) args)))
-                 (and (not (eq pairs :invalid))
-                      (cl-loop for (param . value) in pairs
-                               always (jai-ts-mode-call--compatible
-                                       (jai-ts-mode-call--known-type value locals) (nth 3 param))))))
-             entries)
-            entries)))))
+      (let* ((args (jai-ts-mode-call--arguments call))
+             (matches
+              (cl-loop for entry in entries
+                       for pairs = (jai-ts-mode-call--match (jai-ts-mode-entry-parameters entry) args)
+                       when (and (not (eq pairs :invalid))
+                                 (cl-loop for (param . value) in pairs
+                                          always (jai-ts-mode-call--compatible
+                                                  (jai-ts-mode-call--known-type value locals)
+                                                  (nth 3 param))))
+                       collect (cons entry pairs))))
+        (cond ((not matches) entries)
+              ((and args (cdr matches))
+               (require 'jai-ts-mode-types)
+               (jai-ts-mode-types-narrow matches args locals call))
+              (t (mapcar #'car matches)))))))
 
 (defun jai-ts-mode-call--type-pattern (type)
   "Split TYPE into (NAME . WRAPPERS), one character per pointer or array."

@@ -1,0 +1,105 @@
+;;; jai-ts-mode-nominal-test.el --- Struct overload selection -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: MIT
+(require 'jai-ts-mode-eldoc-test)
+(require 'jai-ts-mode-targets-test)
+(require 'jai-ts-mode-completion-test)
+
+(defconst jai-ts-mode-nominal-source
+  "Item :: struct { good: int; }
+Box :: struct (T: Type) { value: T; }
+Other :: struct { other: int; }
+Alias :: Box(Item);
+read :: (p: *Box) -> *p.T {}
+read :: (p: *Other) -> Other {}
+main :: (a: Alias, b: Box(Item), p: *Box(Item), o: Other) { ")
+
+(ert-deftest jai-ts-mode-nominal-results ()
+  (dolist (expr '("read(*a)" "read(*b)" "read((/* c */ *b))" "read(p)" "read(p = (*b))" "read(*o)"))
+    (ert-info (expr)
+      (jai-ts-mode-test-project
+          `(("app.jai" . ,(concat jai-ts-mode-nominal-source expr ".| }")))
+        (should (equal (jai-ts-mode-test-candidates)
+                       (if (equal expr "read(*o)") '("other") '("good"))))))))
+
+(ert-deftest jai-ts-mode-nominal-signature ()
+  (let ((sig (jai-ts-mode-test-eldoc (concat jai-ts-mode-nominal-source "read(*b|); }"))))
+    (should (string-match-p (regexp-quote "*Box") sig))
+    (should-not (string-match-p "Other" sig))))
+
+(ert-deftest jai-ts-mode-nominal-round-trip ()
+  (jai-ts-mode-test-project
+      `(("app.jai" . ,(concat jai-ts-mode-nominal-source "read(*b); read(*o); }")))
+    (let ((jai-ts-mode-reference-scope 'application))
+      (search-forward "read(*b") (backward-char 3)
+      (should (equal (jai-ts-mode-test-targets "read") '(("app.jai" 5 0))))
+      (goto-char 1) (search-forward "read ::") (backward-char 3)
+      (should (length= (jai-ts-mode-test-targets "read" t) 1)))))
+
+(ert-deftest jai-ts-mode-nominal-module-identity ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "A :: #import \"A\"; B :: #import \"B\";
+pick :: (x: A.Item) -> A.Item {}
+pick :: (x: B.Item) -> B.Item {}
+main :: (x: B.Item) { pick(x).| }")
+        ("modules/A.jai" . "Item :: struct { wrong: int; }")
+        ("modules/B.jai" . "Item :: struct { right: int; }"))
+    (should (equal (jai-ts-mode-test-candidates) '("right")))))
+
+(ert-deftest jai-ts-mode-nominal-uncertain ()
+  (dolist (arg '("unknown" "*missing" "b" "**b" "make()"))
+    (jai-ts-mode-test-project
+        `(("app.jai" . ,(concat jai-ts-mode-nominal-source "read(" arg "); }")))
+      (search-forward "read(") (backward-char)
+      (should (length= (jai-ts-mode-test-targets "read") 2))))
+  (dolist (type '("$T" "Missing" "Box(int)" "Alias"))
+    (jai-ts-mode-test-project
+        `(("app.jai" . ,(concat "Box :: struct (E: Type) {} Alias :: Box(bool);
+f :: (x: Box) {} f :: (x: " type ") {} main :: (x: Box(int)) { f(x); }")))
+      (search-forward "f(") (backward-char)
+      (should (length= (jai-ts-mode-test-targets "f") 2)))))
+
+(ert-deftest jai-ts-mode-nominal-conflicting-arguments ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "A :: struct {} B :: struct {}
+pick :: (a: A, b: B) {} pick :: (a: B, b: A) {}
+main :: (x: A) { pick(x, x); }"))
+    (search-forward "pick(") (backward-char)
+    (should (length= (jai-ts-mode-test-targets "pick") 2))))
+
+(ert-deftest jai-ts-mode-nominal-shadowing ()
+  (dolist (source '("T :: struct {} A :: struct {}
+f :: (x: A, y: A) {} f :: (x: $T, y: T) {} main :: (a: A) { f(a,a); }"
+                    "T :: struct {} A :: struct {}
+f :: (x: T) {} f :: (x: A) {} Box :: struct (T: Type) { main :: (x: T) { f(x); } }"
+                    "A :: struct {} B :: struct {}
+f :: (x: A) {} f :: (x: B) {} main :: () { Alias :: A; f(Alias); }"))
+    (jai-ts-mode-test-project `(("app.jai" . ,source))
+      (search-forward "f(") (backward-char)
+      (should (length= (jai-ts-mode-test-targets "f") 2)))))
+
+(ert-deftest jai-ts-mode-nominal-imported-procedure ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"Lib\"; A :: struct {} B :: struct {}
+main :: (x: M.A, local: A) { M.f(*x); M.f(*local); }")
+        ("modules/Lib.jai" . "A :: struct {} B :: struct {}
+f :: (x: *A) {}
+f :: (x: *B) {}"))
+    (search-forward "M.f")
+    (should (equal (jai-ts-mode-test-targets "f") '(("Lib.jai" 2 0))))
+    (search-forward "M.f")
+    (should (length= (jai-ts-mode-test-targets "f") 2))))
+
+(ert-deftest jai-ts-mode-nominal-shared-views ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "A :: struct {} B :: struct {} C :: struct {} D :: struct {}
+f :: (a: A) {} f :: (b: B) {} f :: (c: C) {} f :: (d: D) {}
+main :: (x: A) { f(x); }"))
+    (search-forward "f(") (backward-char)
+    (let ((original (symbol-function 'jai-ts-mode-index-view)) (calls 0))
+      (cl-letf (((symbol-function 'jai-ts-mode-index-view)
+                 (lambda (&rest args) (cl-incf calls) (apply original args))))
+        (should (length= (jai-ts-mode-test-targets "f") 1))
+        (should (<= calls 2))))))
+
+(provide 'jai-ts-mode-nominal-test)
+;;; jai-ts-mode-nominal-test.el ends here

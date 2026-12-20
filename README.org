@@ -89,9 +89,11 @@ For a module named =Foo= the backend looks for =Foo.jai= or
    search path and follows symlinks to the installation.
 
 The resolver reads local source files and uses unsaved edits in visiting
-buffers. Known primitive argument types and argument names narrow overloads
-for calls. The resolver does not execute metaprograms or choose branches
-of conditional compilation. Set extra paths explicitly for custom builds.
+buffers. Argument names, known primitive types and explicit struct types
+can narrow overloads. For example, =decode(*p)= can select a pointer
+overload by the struct declaration behind =p=, including its module.
+The resolver does not execute metaprograms or choose branches of conditional
+compilation. Set extra paths explicitly for custom builds.
 
 #+begin_src elisp
 (setq jai-ts-mode-jai-directory "/path/to/jai"
