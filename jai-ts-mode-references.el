@@ -198,20 +198,28 @@ Scan each spelling first, as relative imports can resolve differently."
 (defvar jai-ts-mode-references--last nil
   "Last project search: key, observed source versions and matching xrefs.")
 
+(defun jai-ts-mode-references--attached-p (path version)
+  "Never reuse a search made with or applied to a detached buffer.
+A modified symlink can keep its buffer tick across a change of target."
+  (if (eq version :missing)
+      (not (gethash path (car jai-ts-mode-index--buffers)))
+    (or (not (bufferp (car-safe version)))
+        (and (buffer-live-p (car version)) (jai-ts-mode-index--readable-p path)
+             (with-current-buffer (car version)
+               (and buffer-file-name
+                    (equal buffer-file-truename
+                           (abbreviate-file-name (file-truename buffer-file-name)))))))))
+
 (defun jai-ts-mode-references--fresh-p (versions)
   "Recheck disk sources, live edits and missing import candidates."
   (let ((file-name-handler-alist nil)
         (now (float-time)))
     (cl-loop for path being the hash-keys of versions using (hash-values version)
              always (if (eq version :missing)
-                        (not (jai-ts-mode-index--readable-p path))
+                        (and (not (jai-ts-mode-index--readable-p path))
+                             (jai-ts-mode-references--attached-p path version))
                       (and version (equal version (jai-ts-mode-index--version path now))
-                           (or (not (bufferp (car version)))
-                               (and (file-readable-p path)
-                                    ;; A modified alias keeps its tick if retargeted.
-                                    (with-current-buffer (car version)
-                                      (equal buffer-file-truename
-                                             (abbreviate-file-name (file-truename buffer-file-name)))))))))))
+                           (jai-ts-mode-references--attached-p path version))))))
 
 (defun jai-ts-mode-references--collect (files graph name targets escaped misses)
   "Scan FILES in their own scopes, sharing the origin GRAPH where possible."
@@ -269,6 +277,9 @@ Scan each spelling first, as relative imports can resolve differently."
         (when query
           (setq jai-ts-mode-references--last
                 (and (length< hits 2000)
+                     (cl-loop for path being the hash-keys of jai-ts-mode-index--observed
+                              using (hash-values version)
+                              always (jai-ts-mode-references--attached-p path version))
                      (list query jai-ts-mode-index--observed (copy-sequence hits)))))
         hits))))
 
