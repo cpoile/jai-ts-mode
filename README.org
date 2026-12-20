@@ -291,6 +291,18 @@ Run the ERT suite with the compiled parser installed:
 emacs -Q --batch -l tests/run.el
 #+end_src
 
+If you have a Jai SDK with =examples/hash_table_test.jai=, you can also
+check real references and jump back from each use to its exact declaration.
+The first command checks the example and its module. The second adds
+all Jai files under =modules=, =examples= and =how_to=. The checks read
+local source files without invoking the compiler. SDK releases that change
+the example or the declarations may need updated expectations.
+
+#+begin_src sh
+emacs -Q --batch -L . -l tests/sdk-round-trip.el /path/to/jai
+emacs -Q --batch -L . -l tests/sdk-round-trip.el --sdk-full /path/to/jai
+#+end_src
+
 To compare the experimental scanner against Tree-sitter, pass local files
 or directories. The command compares all lightweight declaration fields in
 source order, reports fallback counts and exits unsuccessfully on a mismatch
