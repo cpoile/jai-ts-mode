@@ -1,0 +1,63 @@
+* SDK checks and benchmarks
+Run these commands from the repository root with the compiled parser installed.
+
+** SDK navigation
+If you have a Jai SDK with =examples/hash_table_test.jai=, you can also
+check real references and jump back from each use to its exact declaration.
+The first command checks the example and its module. The second adds
+all Jai files under =modules=, =examples= and =how_to=. The checks read
+local source files without invoking the compiler. SDK releases that change
+the example or the declarations may need updated expectations.
+
+#+begin_src sh
+emacs -Q --batch -L . -l tests/sdk-round-trip.el /path/to/jai
+emacs -Q --batch -L . -l tests/sdk-round-trip.el --sdk-full /path/to/jai
+#+end_src
+
+For a broader check, run the member audit on a complete SDK. It compares
+definition locations with completion candidates at every parsed member
+use in =how_to=, =modules= and =examples=. It also checks contextual enum
+targets against declarations in =014_enum_unary_dot.jai= and
+=027_if_case.jai=. Missing tutorial checks, parse errors and disagreements
+fail the run. A use unresolved by both tools counts as =unknown=. Set
+=JAI_AUDIT_VERBOSE= to list those locations. Agreement alone cannot
+detect a shared mistake in the resolver.
+
+#+begin_src sh
+emacs -Q --batch -L . -l tests/sdk-audit.el /path/to/jai
+#+end_src
+
+** Scanner comparison
+To compare the experimental scanner against Tree-sitter, pass local files
+or directories. The command compares all lightweight declaration fields in
+source order, reports fallback counts and exits unsuccessfully on a mismatch
+or if the scanner accepts no files.
+
+#+begin_src sh
+emacs -Q --batch -L . -l tests/compare-scanner.el /path/to/project
+#+end_src
+
+** Benchmarks
+To measure cold, warm and edited lookups, pass a local source and the literal
+prefix of a resolvable call, ending just after the opening parenthesis.
+Use a call whose name occurs in the completion list. The benchmark clears
+source caches before each provider, times one cold lookup and averages
+ten warm and ten edited calls. It measures index construction, Eldoc,
+completion with prefix filtering, documentation via completion, and
+definition jumps. It excludes frontend rendering and Emacs startup.
+Edits stay in a temporary buffer.
+
+#+begin_src sh
+emacs -Q --batch -L . -l tests/benchmark.el /path/to/main.jai 'print('
+#+end_src
+
+For a synthetic stress test, =--generate 600= creates 600 units of 500 lines
+each, plus 12 modules, 60 group loaders and a main file. Gameplay and
+Rendering share dependencies through public imports. The lookup targets
+the final Gameplay unit. A second call uses a directory import alias.
+The benchmark isolates this synthetic project from the installed SDK
+and removes it when finished. Procedure bodies are intentionally simple.
+
+#+begin_src sh
+emacs -Q --batch -L . -l tests/benchmark.el --generate 600
+#+end_src

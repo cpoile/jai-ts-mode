@@ -36,5 +36,4 @@ The package leaves your keybindings and completion frontend alone.
 - Large reference searches can use ripgrep as an optional prefilter.
   The mode verifies matches and can run without ripgrep.
 - =M-x jai-ts-mode-stats= reports cache use and estimated Lisp storage.
-  The experimental fast scanner remains opt-in. See the [[file:README.org][README]] for
-  benchmarks, limitations and optional SDK tests.
+  The experimental fast scanner remains opt-in. See [[file:tests/README.org][SDK checks and benchmarks]].

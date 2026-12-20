@@ -4,20 +4,18 @@ indentation, Imenu, structural navigation, xref, completion and Eldoc for Jai.
 See [[file:CHANGELOG.org][what changed in 0.2.0]] for upgrade instructions.
 
 #+ATTR_HTML: :clear right
-[[images/example-highlighting.png]]
+[[file:images/example-highlighting.png]]
 
 =#if false { ... }= (and the inactive =else= branch of =#if true=) are
 displayed in =font-lock-comment-face= and re-fontify automatically when toggled:
 
 #+ATTR_HTML: :clear right
-[[images/static-if-false-example.png]]
+[[file:images/static-if-false-example.png]]
 
 ** Grammar requirement
 This mode is built for [[https://github.com/cpoile/tree-sitter-jai][cpoile/tree-sitter-jai]].
-Use revision [[https://github.com/cpoile/tree-sitter-jai/commit/e037c118973ac7f9fdb724f9432cd6cec5bc5673][e037c11]] or newer for nested comments before a =#string=
-delimiter. The mode preserves indentation inside delimited strings, and
-literal quotes and comment markers stay inside the string. The original
-=constantitus/tree-sitter-jai= grammar has a different tree structure.
+Use revision [[https://github.com/cpoile/tree-sitter-jai/commit/e037c118973ac7f9fdb724f9432cd6cec5bc5673][e037c11]] or newer. The original =constantitus/tree-sitter-jai=
+grammar has a different tree structure.
 
 Requires Emacs >= 29.1 with tree-sitter ABI 15 support (check with
 =M-: (treesit-library-abi-version)=).
@@ -57,251 +55,45 @@ You can also load the checkout directly.
 (require 'jai-ts-mode)
 #+end_src
 
-** Definitions and references
-Use the standard Emacs xref commands.  No compiler or language server is
-needed for parsing or navigation.
+** Optional source tools
+Xref (=M-.=, =M-?=, =M-,=), completion (=M-TAB=) and Eldoc are enabled by
+default. They use local source files without starting a compiler or LSP server.
 
-- =M-.= (=xref-find-definitions=) finds a local binding or a file-scope
-  definition.  On a literal =#load=, =#import=, =#import,file= or
-  =#import,dir= path it opens the source file or directory's =module.jai=.
-  On a qualified name such as =Math.Vector3= it follows the namespace
-  import and nested loads. On a named argument it jumps to the parameter.
-  Both argument lists of a literal import are matched to the corresponding
-  list in =#module_parameters=. The parameters stay private to the module.
-  In ~item: Item = .{count = count};~ the first =count= names a field
-  and the second follows the ordinary lexical scope. Multiple plausible
-  definitions appear as xref candidates.
-- On a custom loop, =M-.= on the =for= keyword follows a unique matching
-  =#expand= procedure for a known struct receiver. This includes loops
-  with a named expansion such as =for :custom=. Ordinary array and range
-  loops have no such jump. The mode does not run macros to determine the
-  types of generated iterator variables.
-- =M-?= (=xref-find-references=) finds uses of a local binding in its
-  procedure, respecting nested scopes and shadowing. For a procedure
-  parameter it can also find named arguments in callers. For these and
-  other cross-file searches it checks identifier tokens against declarations
-  in files connected by =#load= and local Jai files listed by =project.el=. This can
-  take longer in large projects. Set =jai-ts-mode-reference-scope= to
-  =application= to restrict the search to the load graph or to =nil= to
-  delegate non-local references. If no project is available and the default
-  search finds no references, the configured fallback gets a chance to
-  find external importers.
-- =M-,= (=xref-go-back=) returns to the previous location.
-
-Navigation treats alignment inside identifiers as optional. For example,
-=file\ _indices= and =file_indices= refer to the same name. The results
-preserve each spelling and its source position. Completion keeps existing
-alignment when you finish typing a name.
-
-By default, =jai-ts-mode-reference-prefilter= is =auto=. When at least
-128 unchecked files are on disk, the mode can use ripgrep (=rg=) to skip
-files that lack the identifier. It passes only the files selected by the
-resolver. Emacs checks visiting buffers, including unsaved edits, and
-Tree-sitter still verifies each reference. If ripgrep is missing or fails,
-the search continues in Emacs. Set this option to =elisp= to disable
-ripgrep or =ripgrep= to try it on smaller searches too.
-
-For a module named =Foo= the backend looks for =Foo.jai= or
-=Foo/module.jai= in these locations, in order:
-
-1. Directories in =jai-ts-mode-module-path=.  Relative entries are
-   resolved from the importing source file's directory.
-2. A =modules= directory next to the source file, then in its ancestors.
-3. The =modules= directory under =jai-ts-mode-jai-directory=.  When unset,
-   the mode looks for =jai=, =jai-macos= or =jai-linux= on the executable
-   search path and follows symlinks to the installation.
-
-The resolver reads local source files and uses unsaved edits in visiting
-buffers. Argument names, known primitive types and explicit struct types
-can narrow overloads. For example, =decode(*p)= can select a pointer
-overload by the struct declaration behind =p=, including its module.
-The resolver does not execute metaprograms or choose branches of conditional
-compilation. Set extra paths explicitly for custom builds.
+To turn off all source tools and background indexing, set this before
+opening a Jai file.
 
 #+begin_src elisp
-(setq jai-ts-mode-jai-directory "/path/to/jai"
-      jai-ts-mode-module-path '("/path/to/additional/modules"))
+(setq jai-ts-mode-enable-tools nil)
 #+end_src
 
-The mode adds a buffer-local backend and leaves keybindings unchanged.
-A backend installed ahead of it takes priority.  Set =jai-ts-mode-enable-xref=
-to =nil= before entering the mode to disable it.  To delegate unresolved
-definitions and reference searches, set =jai-ts-mode-xref-fallback-backend=
-to another xref backend symbol in a mode hook.
+Use =M-x jai-ts-mode-tools-mode= to toggle the tools in one buffer.
+For finer control, set individual options in your init file or open a
+Jai file with the tools enabled and run =M-x customize-group RET jai-ts RET=.
 
-** Optional source tools
-Set =(setq jai-ts-mode-enable-tools nil)= before opening Jai files to keep
-only the core editing mode. This skips the source index and its idle scan,
-xref, completion and Eldoc. Toggle the tools for a single buffer with
-=M-x jai-ts-mode-tools-mode=. Individual provider settings still apply.
+| Option                            | Default    | Purpose                                                                |
+|-----------------------------------+------------+------------------------------------------------------------------------|
+| =jai-ts-mode-enable-xref=         | =t=        | Definitions and references                                             |
+| =jai-ts-mode-enable-completion=   | =t=        | Completion at point                                                    |
+| =jai-ts-mode-enable-eldoc=        | =t=        | Call signatures                                                        |
+| =jai-ts-mode-jai-directory=       | =nil=      | SDK root containing =modules/=, detected via =PATH=                    |
+| =jai-ts-mode-module-path=         | =nil=      | Extra module directories, e.g. ='("local_modules")=                    |
+| =jai-ts-mode-entry-file=          | =nil=      | Absolute path to the main file, normally auto-detected                 |
+| =jai-ts-mode-reference-scope=     | ='project= | Use ='application= for the =#load= graph or =nil= to delegate          |
+| =jai-ts-mode-reference-prefilter= | ='auto=    | Use ='elisp= to skip ripgrep or ='ripgrep= to try it on small searches |
+| =jai-ts-mode-index-fast-scan=     | =nil=      | Experimental fast scan of unopened files                               |
+| =jai-ts-mode-snapshot-limit=      | =8=        | Cached editing snapshots. Zero disables retention                      |
+| =jai-ts-mode-index-gc-threshold=  | 16 MiB     | Threshold in bytes. Use =nil= to keep Emacs's GC settings              |
 
-** Completion and signatures
-Use =M-TAB= (=completion-at-point=) or your preferred completion frontend.
-Completion frontends that support =:company-doc-buffer= can display the
-selected declaration, overloads and attached comments on demand. For example,
-enable =corfu-popupinfo-mode= if you use Corfu.
-
-For a custom documentation command, =(jai-ts-mode-doc-at-point)= returns
-the declaration and comments for the identifier at point, or =nil= when
-unresolved. It is available when completion or Eldoc is loaded and does
-not open a window.
-
-The mode offers local names, declarations from loaded files, visible imports,
-Preload names, and literal module and file paths. After a dot it offers
-namespace exports or known struct and enum members. =M-.= uses the same
-member information. No language server or compiler process is started.
-
-With =eldoc-mode= enabled, a call shows its signatures and highlights the
-current positional, named or variadic argument. This includes callbacks
-with direct procedure types on parameters and variables. An unambiguous
-signature can also show the comment immediately above its declaration.
-
-The resolver follows concrete annotations, aliases, pointers, array elements,
-struct literals, casts, local initializers, simple destructuring of procedure
-results, and named and implicit array iterators. It can also infer members in
-the following cases.
-
-- With a Jai SDK, string and array members lead to their storage layouts
-  in =modules/Preload.jai=. For =a: [..] Item=, =a.data[0]= retains the
-  element type =Item= even though the storage layout uses a raw pointer.
-- For a variable with a declared struct type, =a[i].field= can follow a
-  visible top-level =operator []= or =operator *[]=, including a result
-  that depends on a type parameter of =a=. Reads prefer =[]= and never
-  use a setter. Fields created by running a metaprogram remain unavailable.
-- The SDK also supplies layouts for =Any=, typed array literals, variadic
-  array views and supported =type_info= calls. Comparisons against =OS=
-  and =CPU= offer the SDK's enum tags without choosing a build target.
-  The =context= receiver includes runtime fields and direct top-level
-  =#add_context= declarations in the current file.
-- In ~color: Color = .Red;~ the annotation supplies the enum for completion
-  and navigation. The resolver can also use assignments, comparisons,
-  =case= labels, flag expressions, typed arrays, named field initializers,
-  single return values and procedure arguments. For example, a parameter
-  ~zone := Zone.UTC~ makes =.LOCAL= available in calls if =Zone= declares
-  it. Competing signatures must agree on the expected type.
-- Fields of inline structs, unions and enums retain their declaration
-  locations. A =using= parameter or a local path like =using theme.panel;=
-  promotes fields into the enclosing block. The resolver honors simple
-  =only= and =except= filters. Local bindings take precedence.
-- A direct polymorphic return such as =id :: (x: $T) -> T= follows the
-  argument. Explicit type arguments work in calls such as =New(V)= and
-  =NewArray(5, V)[0]=.
-- A signature such as =unbox :: (box: Box($T)) -> T= supplies the result
-  type when the argument has a known specialization such as =Box(Item)=.
-  The mode follows distinct type variables in direct struct patterns,
-  including pointer and array results. Repeated variables and value
-  constraints can leave the result unknown.
-- For a struct like =Box :: struct (T: Type) { value: T; }=, the type
-  =Box(V)= supplies the type of =value=. Nested type names resolve in
-  their enclosing scope. Struct applications can mix type and value
-  arguments and omit defaulted parameters. For example, =Table(K, V)=
-  lets completion follow =table.entries[0].value= to =V= without evaluating
-  the hash function or load factor. The same applies to =entry.value= for
-  =entry: Table(K, V).Entry=. Type defaults resolve in the declaring
-  module and can refer to other parameters. Named arguments can appear
-  out of order. Use =M-.= on a label like =N= in =Holder(N = 5)= to
-  visit the corresponding struct parameter. Struct parameters also appear
-  in member completion. For =table: *Table=, =M-.= on =table.Key_Type=
-  visits the parameter declaration even when its concrete type is unknown.
-- A field typed as =T= on a =Box(Item)= can narrow a call to an overload
-  accepting =Item=. Overloads taking =Box(A)= and =Box(B)= can also be
-  distinguished when =A= and =B= resolve to different struct declarations.
-  Unresolved type arguments keep potentially matching overloads visible.
-- A return type such as =table.Value_Type= follows the argument at the
-  call site. With =t: Table(K, V)=, completing =value.= after
-  ~found, value := table_find(*t, key);~ offers the members of =V=.
-- Inside a procedure with =table: *$T/Table=, completion and navigation
-  use the members of =Table=. If the procedure returns =T=, the caller
-  keeps its concrete specialization. Interface and list restrictions
-  do not provide a single concrete set of members inside the procedure.
-- Fields declared with =#overlay= support completion and navigation.
-  For example, =v.xyz.yz= follows both overlaid fields. On a simple
-  =#overlay (x)=, =M-.= on =x= visits the original field.
-- Completion includes members declared in either branch of a struct or
-  enum =#if=. When multiple declarations match, =M-.= can offer both.
-  The resolver skips further member suggestions when the type is ambiguous.
-- When all parameters have defaults, a variable declared as =h: Holder=
-  uses those defaults. In a procedure signature, =h: Holder= accepts any
-  specialization, so only fields with known types can be followed further.
-  The resolver also follows aliases such as =Part :: Bucket(T, N)= inside
-  a generic struct.
-
-When several return types remain possible the mode skips member suggestions.
-
-Generated declarations, complex generics, iterator bindings from macros, conversions,
-conditional branches and incomplete syntax can give partial results.
-References may miss unresolved receivers and include more than one plausible
-overload. The source index does not run the Jai type checker.
-
-Standalone literal =#import= directives inside procedures contribute names
-to their enclosing block and nested helpers. The resolver keeps those names
-out of unrelated procedures. When multiple such imports expose a name,
-navigation can show more than one candidate. A local namespace alias and
-a name promoted from it keep the same module scope. For instance, in
-=make(Box(Item))=, =Box= can come from a module while =Item= comes from
-the caller.
-
-The resolver can exclude an import alias from the opposite arm of the
-same static =#if=. It can also distinguish competing aggregate declarations
-in files loaded exclusively by opposite arms of one parent. Both branches
-remain visible from the parent. The mode never evaluates the condition.
-
-The index follows literal loads and checks nearby parent directories for
-files that load the current source. Set =jai-ts-mode-entry-file= to select
-a particular application when a file belongs to multiple builds. The index
-checks file, module and export scope and recognizes =using,only= and
-=using,except=. It reads visiting buffers before files on disk. Editing hints
-reuse dependency data for about three seconds and may refresh during idle
-time. Explicit jumps recheck the source files. Opening a local file schedules
-an interruptible idle scan. A first lookup can pay the indexing cost if it
-runs before that scan finishes.
-
-Set =jai-ts-mode-enable-completion= or =jai-ts-mode-enable-eldoc= to =nil=
-before entering the mode to disable either provider independently. Neither
-option changes the global completion or Eldoc settings.
-
-** Scanning unopened files
-Tree-sitter indexes unopened files by default. To try a faster scan on
-large projects with simple declarations, set =jai-ts-mode-index-fast-scan=
-to =t= before the first lookup. This experimental option applies to new
-disk scans only. It skips procedure bodies and falls back to Tree-sitter
-for the whole file when it encounters unsupported syntax. Incomplete files
-can produce different results. Visiting buffers always use Tree-sitter.
-
-** Index memory and diagnostics
-=M-x jai-ts-mode-stats= reports indexed files and declarations, shared
-indexes, snapshots, cache hits, misses, evictions and estimated Lisp storage
-across buffers. The estimate samples up to 512 declaration records and
-counts shared tables once. It excludes native parser memory, buffer text
-and allocator overhead. The command does not index additional source files.
-
-Buffers in the same load graph share declaration and import tables.
-Private names and unsaved edits take precedence in a buffer-local overlay.
-Private imports can require a separate index. The default global budget of
-eight snapshots counts each buffer and namespace combination. Least recently
-used snapshots are evicted first. A timer also drops unused snapshots after
-roughly 30–60 seconds. File declarations remain cached separately.
-
-Customize =jai-ts-mode-snapshot-limit= to adjust that budget. Zero disables
-retention of editing snapshots. During indexing the mode temporarily sets
-the allocation threshold to =jai-ts-mode-index-gc-threshold= (16 MiB by
-default) and disables the percentage floor. This can raise or lower the
-normal threshold. It controls allocation between collections. Total index
-size depends on the project. Set it to =nil= to preserve your GC settings.
-
-Byte compilation substantially speeds up cold lookups. Package managers
-usually do this automatically. For a manual checkout, recompile after
-updates with =emacs -Q --batch -L . -f batch-byte-compile jai-ts-mode*.el=,
-then restart Emacs.
+Relative module paths start at the importing file's directory.
 
 ** Features & optional bindings
 - Defun, sexp, list, and sentence structural navigation via
   =treesit-thing-settings= on Emacs 30+, plus =jai-ts-mode--prev-defun= /
-  =jai-ts-mode--next-defun=. Emacs 29 and 30 use syntax-based delimiter
-  movement. For explicit Tree-sitter list motion on Emacs 30, use the
-  =jai-list= thing with =treesit-end-of-thing= or =treesit-beginning-of-thing=.
+  =jai-ts-mode--next-defun=.
 - Imenu for procedures (with full signatures), structs, enums, and constants.
 - Struct/declaration colon alignment via =jai-ts-mode--align-struct=.
+
+With =use-package=, put these bindings in the =:config= section for =jai-ts-mode=.
 
 #+begin_src elisp
 ;; Regular Emacs
@@ -311,7 +103,7 @@ then restart Emacs.
 (define-key jai-ts-mode-map (kbd "C-M-S-l") #'jai-ts-mode--align-struct)
 #+end_src
 
-For sticky function headers with [[https://github.com/alphapapa/topsy.el][topsy.el]]:
+For sticky function headers, add this after loading [[https://github.com/alphapapa/topsy.el][topsy.el]].
 #+begin_src elisp
 (defun topsy--jai-beginning-of-defun ()
   "Return the line moved to by `jai-ts-mode--prev-defun'."
@@ -331,61 +123,4 @@ Run the ERT suite with the compiled parser installed:
 emacs -Q --batch -l tests/run.el
 #+end_src
 
-If you have a Jai SDK with =examples/hash_table_test.jai=, you can also
-check real references and jump back from each use to its exact declaration.
-The first command checks the example and its module. The second adds
-all Jai files under =modules=, =examples= and =how_to=. The checks read
-local source files without invoking the compiler. SDK releases that change
-the example or the declarations may need updated expectations.
-
-#+begin_src sh
-emacs -Q --batch -L . -l tests/sdk-round-trip.el /path/to/jai
-emacs -Q --batch -L . -l tests/sdk-round-trip.el --sdk-full /path/to/jai
-#+end_src
-
-For a broader check, run the member audit on a complete SDK. It compares
-definition locations with completion candidates at every parsed member
-use in =how_to=, =modules= and =examples=. It also checks contextual enum
-targets against declarations in =014_enum_unary_dot.jai= and
-=027_if_case.jai=. Missing tutorial checks, parse errors and disagreements
-fail the run. A use unresolved by both tools counts as =unknown=. Set
-=JAI_AUDIT_VERBOSE= to list those locations. Agreement alone cannot
-detect a shared mistake in the resolver.
-
-#+begin_src sh
-emacs -Q --batch -L . -l tests/sdk-audit.el /path/to/jai
-#+end_src
-
-To compare the experimental scanner against Tree-sitter, pass local files
-or directories. The command compares all lightweight declaration fields in
-source order, reports fallback counts and exits unsuccessfully on a mismatch
-or if the scanner accepts no files.
-
-#+begin_src sh
-emacs -Q --batch -L . -l tests/compare-scanner.el /path/to/project
-#+end_src
-
-To measure cold, warm and edited lookups, pass a local source and the literal
-prefix of a resolvable call, ending just after the opening parenthesis.
-Use a call whose name occurs in the completion list. The benchmark clears
-source caches before each provider, times one cold lookup and averages
-ten warm and ten edited calls. It measures index construction, Eldoc,
-completion with prefix filtering, documentation via completion, and
-definition jumps. It excludes frontend rendering and Emacs startup.
-Edits stay in a temporary buffer.
-
-#+begin_src sh
-emacs -Q --batch -L . -l tests/benchmark.el /path/to/main.jai 'print('
-#+end_src
-
-
-For a synthetic stress test, =--generate 600= creates 600 units of 500 lines
-each, plus 12 modules, 60 group loaders and a main file. Gameplay and
-Rendering share dependencies through public imports. The lookup targets
-the final Gameplay unit. A second call uses a directory import alias.
-The benchmark isolates this synthetic project from the installed SDK
-and removes it when finished. Procedure bodies are intentionally simple.
-
-#+begin_src sh
-emacs -Q --batch -L . -l tests/benchmark.el --generate 600
-#+end_src
+See [[file:tests/README.org][SDK checks and benchmarks]] for additional tests.
