@@ -63,6 +63,13 @@
                   for param = (jai-ts-mode-targets--parameter e name)
                   when param collect param))))))
 
+(defun jai-ts-mode-targets-binding (name node)
+  "Find the lexical binding of NAME at NODE unless syntax selects a member."
+  (and (not (equal (treesit-node-field-name node) "member"))
+       (not (jai-ts-mode-targets-label-p node))
+       (not (jai-ts-mode--overlay-anchor-p node))
+       (assoc name (jai-ts-mode-visible-locals node (treesit-node-start node)))))
+
 (defun jai-ts-mode-targets-local-procedures (name node binding)
   "Find the overloads selected at NODE for local procedure BINDING."
   (if (jai-ts-mode-declaration-name-p node)

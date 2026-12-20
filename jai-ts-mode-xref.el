@@ -19,14 +19,6 @@
   "Optional xref backend for unresolved definitions and non-local references.
 When nil, use xref's default project search for non-local references.")
 
-(defun jai-ts-mode-xref--node ()
-  "Return the leaf at point, accepting point just after an identifier."
-  (let* ((bounds (bounds-of-thing-at-point 'symbol))
-         (pos (if (and bounds (= (cdr bounds) (point))) (1- (point)) (point)))
-         (node (treesit-node-at pos 'jai)))
-    ;; On whitespace `treesit-node-at' can return a neighboring token.
-    (and node (<= (treesit-node-start node) pos) (< pos (treesit-node-end node)) node)))
-
 (defvar-local jai-ts-mode-xref--cache nil)
 
 (defun jai-ts-mode-xref--local ()
@@ -38,7 +30,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
     (let ((key (cons (buffer-chars-modified-tick) (point))))
       (unless (equal key (car jai-ts-mode-xref--cache))
         (setq jai-ts-mode-xref--cache
-              (cons key (when-let* ((node (jai-ts-mode-xref--node)))
+              (cons key (when-let* ((node (jai-ts-mode--node-at-point)))
                           (mapcar #'treesit-node-start
                                   (jai-ts-mode-local-occurrences node))))))
       (cdr jai-ts-mode-xref--cache))))
@@ -46,7 +38,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
 (defun jai-ts-mode-xref-backend ()
   "Offer standard xref navigation for Jai identifiers and source directives."
   (when (and (treesit-parser-list) (not (use-region-p)))
-    (let ((node (jai-ts-mode-xref--node)))
+    (let ((node (jai-ts-mode--node-at-point)))
       (when (and node (or (equal (treesit-node-type node) "identifier")
                           (jai-ts-mode-source-directive node)))
         'jai-ts-mode))))
@@ -93,7 +85,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
         (delq nil (mapcar #'jai-ts-mode-xref--source-item entries))))))
 
 (cl-defmethod xref-backend-identifier-at-point ((_backend (eql jai-ts-mode)))
-  (when-let* ((node (jai-ts-mode-xref--node)))
+  (when-let* ((node (jai-ts-mode--node-at-point)))
     (or (cadr (jai-ts-mode-source-directive node))
         (and (equal (treesit-node-type node) "identifier")
              (jai-ts-mode--identifier node)))))
@@ -111,12 +103,12 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
             (let ((id (treesit-node-at decl 'jai)))
               (if (equal (treesit-node-type (treesit-node-parent id)) "procedure_declaration")
                   (mapcar #'jai-ts-mode-xref--source-item
-                          (jai-ts-mode-targets-local-procedures identifier (jai-ts-mode-xref--node) id))
+                          (jai-ts-mode-targets-local-procedures identifier (jai-ts-mode--node-at-point) id))
                 (list (jai-ts-mode-xref--item decl))))))
         (save-restriction
           (widen)
           (jai-ts-mode-xref--source-definitions
-           (and at-point (jai-ts-mode-xref--node)) identifier))
+           (and at-point (jai-ts-mode--node-at-point)) identifier))
         (when jai-ts-mode-xref-fallback-backend
           (xref-backend-definitions jai-ts-mode-xref-fallback-backend identifier)))))
 
@@ -142,7 +134,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
           (cond
            ((equal kind "procedure_declaration")
             (jai-ts-mode-xref--procedure-references
-             identifier (jai-ts-mode-xref--node) (treesit-node-parent (treesit-node-parent id))))
+             identifier (jai-ts-mode--node-at-point) (treesit-node-parent (treesit-node-parent id))))
            ((and (equal kind "parameter") (jai-ts-mode--procedure owner))
             (jai-ts-mode-xref--procedure-references identifier id (jai-ts-mode--binding-root id)))
            ((and (equal kind "parameter") (equal (treesit-node-type owner) "procedure_declaration")
@@ -153,7 +145,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
             (save-restriction
               ;; Tree-sitter nodes taken before widening can have stale parents.
               (widen)
-              (let* ((node (jai-ts-mode-xref--node))
+              (let* ((node (jai-ts-mode--node-at-point))
                      (root (and node (jai-ts-mode-targets-label-p node)
                                 (equal identifier (treesit-node-text node t))
                                 (jai-ts-mode--binding-root node)))

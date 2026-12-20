@@ -25,10 +25,7 @@ files reported by project.el.  Nil delegates non-local searches."
 
 (defun jai-ts-mode-references--targets (name node)
   "Resolve the declaration or use at NODE to source coordinates."
-  (let ((binding (and (not (equal (treesit-node-field-name node) "member"))
-                      (not (jai-ts-mode-targets-label-p node))
-                      (not (jai-ts-mode--overlay-anchor-p node))
-                      (assoc name (jai-ts-mode-visible-locals node (treesit-node-start node))))))
+  (let ((binding (jai-ts-mode-targets-binding name node)))
     (cond
      ((jai-ts-mode-declaration-name-p node)
       (list (jai-ts-mode-references--coordinate buffer-file-name (treesit-node-start node))))

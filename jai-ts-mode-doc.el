@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: MIT
 ;;; Code:
 
-(require 'jai-ts-mode-context)
+(require 'jai-ts-mode-targets)
 
 (defun jai-ts-mode-doc-signature (entry &optional index named)
   "Format ENTRY, highlighting the argument selected by INDEX or NAMED."
@@ -22,7 +22,7 @@
               ")" (when result (concat " -> " result))))))
 
 (defun jai-ts-mode-doc--format (entry)
-  "Format a hydrated ENTRY for the completion documentation buffer."
+  "Format a hydrated ENTRY for documentation."
   (let ((file (jai-ts-mode-entry-file entry)))
     (string-join
      (delq nil
@@ -32,6 +32,33 @@
                  (jai-ts-mode-entry-doc entry)
                  (and file (propertize (file-name-nondirectory file) 'face 'shadow))))
      "\n")))
+
+(defun jai-ts-mode-doc--text (entries)
+  "Format ENTRIES only when every overload is still available."
+  (when-let* ((details (jai-ts-mode-index-hydrate-entries entries t)))
+    (mapconcat #'jai-ts-mode-doc--format details "\n\n")))
+
+(defun jai-ts-mode-doc-at-point ()
+  "Return documentation for the Jai identifier at point, or nil.
+Look up the complete identifier even at its first character.  The returned
+string is independent of the completion UI and retains signature faces."
+  (when (and (bound-and-true-p jai-ts-mode-tools-mode) (treesit-parser-list nil 'jai))
+    (save-match-data
+      (save-excursion
+        (save-restriction
+          (widen)
+          (when-let* ((node (jai-ts-mode--node-at-point))
+                      ((equal (treesit-node-type node) "identifier")))
+            (let* ((name (jai-ts-mode--identifier node))
+                   (binding (jai-ts-mode-targets-binding name node))
+                   (id (if (jai-ts-mode-declaration-name-p node) node (cdr binding))))
+              (jai-ts-mode-doc--text
+               (cond
+                ((and id (equal (treesit-node-type (treesit-node-parent id)) "procedure_declaration"))
+                 (jai-ts-mode-targets-local-procedures name node id))
+                (id (list (jai-ts-mode-index--entry (treesit-node-parent id) id buffer-file-name 'local)))
+                (binding nil) ; An implicit iterator shadows outer declarations.
+                (t (jai-ts-mode-targets name node)))))))))))
 
 (defun jai-ts-mode-doc--refresh (name start)
   "Resolve NAME again at the edited completion prefix START."
@@ -68,14 +95,13 @@ After an edit, resolve at prefix START instead of reusing old declarations."
                      ((cdr binding)
                       (let ((id (treesit-node-at (cdr binding) 'jai)))
                         (jai-ts-mode-types--lookup name nil (list (cons name id))))))))
-              (when-let* ((details (jai-ts-mode-index-hydrate-entries entries t)))
-                (let ((text (mapconcat #'jai-ts-mode-doc--format details "\n\n")))
-                  (with-current-buffer (get-buffer-create " *jai-completion-doc*")
-                    (let ((inhibit-read-only t))
-                      (erase-buffer)
-                      (insert text)
-                      (goto-char (point-min)))
-                    (current-buffer)))))))))))
+              (when-let* ((text (jai-ts-mode-doc--text entries)))
+                (with-current-buffer (get-buffer-create " *jai-completion-doc*")
+                  (let ((inhibit-read-only t))
+                    (erase-buffer)
+                    (insert text)
+                    (goto-char (point-min)))
+                  (current-buffer))))))))))
 
 (provide 'jai-ts-mode-doc)
 ;;; jai-ts-mode-doc.el ends here

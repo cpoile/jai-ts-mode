@@ -116,6 +116,11 @@ Completion frontends that support =:company-doc-buffer= can display the
 selected declaration, overloads and attached comments on demand. For example,
 enable =corfu-popupinfo-mode= if you use Corfu.
 
+For a custom documentation command, =(jai-ts-mode-doc-at-point)= returns
+the declaration and comments for the identifier at point, or =nil= when
+unresolved. It is available when completion or Eldoc is loaded and does
+not open a window.
+
 The mode offers local names, declarations from loaded files, visible imports,
 Preload names, and literal module and file paths. After a dot it offers
 namespace exports or known struct and enum members. =M-.= uses the same

@@ -50,4 +50,66 @@
       (should (equal (with-current-buffer (funcall doc "formal") (buffer-string)) "formal: int"))
       (should (equal (with-current-buffer (funcall doc "run") (buffer-string)) "run :: (x: int)")))))
 
+(ert-deftest jai-ts-mode-doc-at-point-module ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"Lib\";\nmain :: () { M.run(1); }")
+        ("modules/Lib.jai" . "// Take a step.\nrun :: (size: int) -> bool {}"))
+    (search-forward "M.run")
+    (let ((end (point)))
+      (narrow-to-region (- end 3) end)
+      (dotimes (i 4)
+        (let ((pos (+ (point-min) i)))
+          (goto-char pos)
+          (let ((doc (jai-ts-mode-doc-at-point)))
+            (should (equal doc "run :: (size: int) -> bool\nTake a step.\nLib.jai"))
+            (should (eq 'font-lock-function-name-face (get-text-property 0 'face doc))))
+          (should (= pos (point)))
+          (should (= 3 (- (point-max) (point-min))))))
+      (should-not (get-file-buffer (expand-file-name "modules/Lib.jai"))))))
+
+(ert-deftest jai-ts-mode-doc-at-point-shadowing ()
+  (with-temp-buffer
+    (insert "value :: 100;
+S :: struct {
+  // Stored value.
+  value: int;
+}
+main :: (s: S) {
+  // Local value.
+  value := 3;
+  s.value = value;
+  v := S.{value = 1};
+  // value
+  log(\"value\");
+}")
+    (delay-mode-hooks (jai-ts-mode))
+    (goto-char 1)
+    (pcase-dolist (`(,use ,expected)
+                   '(("value:" "Stored value.") ("value :=" "Local value.")
+                     ("s.value" "Stored value.") ("= value" "Local value.")
+                     (".{value" "Stored value.")))
+      (search-forward use)
+      (search-backward "value")
+      (should (string-search expected (jai-ts-mode-doc-at-point)))
+      (forward-char 5))
+    (dotimes (_ 2) (search-forward "value") (should-not (jai-ts-mode-doc-at-point)))))
+
+(ert-deftest jai-ts-mode-doc-at-point-overloads ()
+  (with-temp-buffer
+    (insert "// Numeric.\nread :: (v: int) {}\n// Text.\nread :: (v: string) {}\n"
+            "main :: () { read(1); read(unknown); missing; }")
+    (delay-mode-hooks (jai-ts-mode))
+    (goto-char 1)
+    (search-forward "read(1") (backward-char 2)
+    (should (equal "read :: (v: int)\nNumeric." (jai-ts-mode-doc-at-point)))
+    (search-forward "read")
+    (let ((doc (jai-ts-mode-doc-at-point)))
+      (should (string-search "Numeric." doc))
+      (should (string-search "Text." doc)))
+    (search-forward "missing")
+    (should-not (jai-ts-mode-doc-at-point))
+    (search-backward "read")
+    (jai-ts-mode-tools-mode -1)
+    (should-not (jai-ts-mode-doc-at-point))))
+
 (provide 'jai-ts-mode-doc-test)

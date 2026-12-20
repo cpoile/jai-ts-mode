@@ -6,6 +6,14 @@
 (require 'seq)
 (require 'treesit)
 
+(defun jai-ts-mode--node-at-point ()
+  "Return the leaf at point, accepting point just after an identifier."
+  (let* ((bounds (bounds-of-thing-at-point 'symbol))
+         (pos (if (and bounds (= (cdr bounds) (point))) (1- (point)) (point)))
+         (node (treesit-node-at pos 'jai)))
+    ;; On whitespace `treesit-node-at' can return a neighboring token.
+    (and node (<= (treesit-node-start node) pos) (< pos (treesit-node-end node)) node)))
+
 (defun jai-ts-mode--field-statement (decl)
   "Return the outer declaration statement for a field DECL."
   (let ((p (treesit-node-parent decl)))
