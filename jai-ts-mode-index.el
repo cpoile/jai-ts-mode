@@ -205,7 +205,7 @@ Use an absolute local path for custom build layouts."
     (setq node (jai-ts-mode-index-child node "types")))
   (treesit-node-text node t))
 
-(defun jai-ts-mode-index--struct-default (param type)
+(defun jai-ts-mode-index--parameter-default (param type)
   "Read a direct default on PARAM of TYPE without evaluating it.
 Keep only a presence flag for values.  An equals sign in a comment or
 a callback's parameter list does not make the outer argument optional."
@@ -252,15 +252,17 @@ separately from its generic pattern for matching read operators."
              collect (let* ((type (treesit-node-child-by-field-name param "type"))
                             (text (treesit-node-text type t))
                             (id (treesit-node-child-by-field-name param "name"))
-                            (default (and struct (jai-ts-mode-index--struct-default param text)))
+                            (display (treesit-node-text param t))
+                            (default (and (string-search "=" display)
+                                          (jai-ts-mode-index--parameter-default param (and struct text))))
                             (bound (and (not struct) text (string-search "/" text)
                                         (jai-ts-mode-index--restriction type))))
                        (cl-list* (treesit-node-text id t)
-                                 (treesit-node-text param t)
+                                 display
                                  (and (jai-ts-mode-index-child type "varargs_type") t)
                                  (if bound (jai-ts-mode-index--restriction type t) text)
                                  (and id (- (treesit-node-start id) start))
-                                 (cond (default (list default)) (bound (list nil bound))))))))
+                                 (cond (bound (list default bound)) (default (list default))))))))
 
 (defvar jai-ts-mode-index--line nil)
 (defvar jai-ts-mode-index--summary nil
@@ -1416,17 +1418,13 @@ With INCLUDE-CURRENT keep the whole graph in source order for shared use."
         (puthash table jai-ts-mode-index--file-modules jai-ts-mode-index--table-modules)
         (cons table (nreverse others))))))
 
-(defun jai-ts-mode-index--overlay (deps entries)
-  "Overlay current declarations without traversing dependencies again."
-  (let ((table (copy-hash-table (car deps))) shared private)
-    (when-let* ((mods (gethash (car deps) jai-ts-mode-index--table-modules)))
-      (puthash table mods jai-ts-mode-index--table-modules))
-    (dolist (e entries)
-      (if (eq (jai-ts-mode-entry-scope e) 'file) (push e private) (push e shared)))
-    (dolist (tier (list (append (nreverse shared) (cdr deps)) (nreverse private)))
-      (maphash (lambda (name values) (puthash name values table))
-               (jai-ts-mode-index--table tier)))
-    table))
+(defun jai-ts-mode-index--overloads (entries imports)
+  "Combine procedure overloads, preserving ordinary name shadowing."
+  (if (and entries imports (not (eq entries imports))
+           (cl-loop for e in entries always (equal (jai-ts-mode-entry-kind e) "procedure_declaration"))
+           (cl-loop for e in imports always (equal (jai-ts-mode-entry-kind e) "procedure_declaration")))
+      (append entries imports)
+    entries))
 
 ;; A shared application owns imported and module-level declarations.  Never
 ;; mutate its tables when a file has private names or an edited declaration.
@@ -1434,6 +1432,17 @@ With INCLUDE-CURRENT keep the whole graph in source order for shared use."
   imports public sources aliases expires versions names imported modules buckets)
 (cl-defstruct (jai-ts-mode-index--view (:constructor jai-ts-mode-index--make-view))
   base overlay matches)
+
+(defun jai-ts-mode-index--overlay (deps entries)
+  "Preserve import layers even for a transient reference search."
+  (let (shared private)
+    (dolist (e entries)
+      (if (eq (jai-ts-mode-entry-scope e) 'file) (push e private) (push e shared)))
+    (jai-ts-mode-index--make-view
+     :base (jai-ts-mode-index--make-base
+            :imports (car deps) :modules (gethash (car deps) jai-ts-mode-index--table-modules)
+            :public (jai-ts-mode-index--table (append (nreverse shared) (cdr deps))))
+     :overlay (jai-ts-mode-index--table (nreverse private)))))
 
 (defvar jai-ts-mode-index--applications
   (make-hash-table :test #'equal :weakness 'value)
@@ -1613,6 +1622,13 @@ Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
       (gethash name (jai-ts-mode-index--view-overlay view)
                (or (gethash name (jai-ts-mode-index--base-public base))
                    (gethash name (jai-ts-mode-index--base-imports base)))))))
+
+(defun jai-ts-mode-index-call-entries (name view)
+  "Include visible imported procedures when an application overloads NAME."
+  (let ((entries (jai-ts-mode-index-get name view)))
+    (if (not (jai-ts-mode-index--view-p view)) entries
+      (jai-ts-mode-index--overloads
+       entries (gethash name (jai-ts-mode-index--base-imports (jai-ts-mode-index--view-base view)))))))
 
 (defun jai-ts-mode-index-operator-views (node view)
   "Collect visible overloads across block, application and import scopes.

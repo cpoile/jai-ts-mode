@@ -78,6 +78,63 @@ Unknown :: struct (Item: Type) { field: Item; }"))
     (search-forward "pick(") (backward-char)
     (should (length= (jai-ts-mode-test-targets "pick") 2))))
 
+(ert-deftest jai-ts-mode-nominal-application-and-import ()
+  "An application overload must not hide a matching imported procedure."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#import \"Lib\";
+Owner :: struct { items: Table(int); }
+deinit :: (using owner: *Owner) {
+    deinit(*items);
+    deinit(*owner.items);
+}
+main :: (o: *Owner) { deinit(o); }
+helper :: () { deinit :: (v: *Table) {} t: Table(int); deinit(*t); }")
+        ("modules/Lib.jai" . "Table :: struct (K: Type) {}\ndeinit :: (t: *Table) {}"))
+    (let ((jai-ts-mode-reference-scope 'project))
+      (cl-letf (((symbol-function 'project-current) (lambda (&rest _) (cons 'transient root)))
+                ((symbol-function 'project-files) (lambda (&rest _) '("app.jai" "modules/Lib.jai"))))
+        (search-forward "deinit")
+        (should (equal (jai-ts-mode-test-targets "deinit" t) '(("app.jai" 7 22))))
+        (dotimes (_ 2)
+          (search-forward "deinit")
+          (should (equal (jai-ts-mode-test-targets "deinit") '(("Lib.jai" 2 0)))))
+        (with-current-buffer (find-file-noselect "modules/Lib.jai")
+          (jai-ts-mode)
+          (search-forward "deinit")
+          (should (equal (jai-ts-mode-test-targets "deinit" t)
+                         '(("app.jai" 4 4) ("app.jai" 5 4)))))))))
+
+(ert-deftest jai-ts-mode-nominal-shared-call-only ()
+  "A non-call reference still belongs to the application declaration."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#import \"Lib\";\nf :: () {}\nmain :: () { cb := f; f(1); f(); }")
+        ("modules/Lib.jai" . "f :: (x: int) {}"))
+    (let ((jai-ts-mode-reference-scope 'application))
+      (search-forward "cb := f")
+      (should (equal (jai-ts-mode-test-targets "f") '(("app.jai" 2 0))))
+      (search-forward "f(") (backward-char)
+      (should (equal (jai-ts-mode-test-targets "f" t) '(("app.jai" 3 22)))))))
+
+(ert-deftest jai-ts-mode-nominal-overloaded-result ()
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#import \"Lib\"; Here :: struct { value: int; }
+f :: () -> Here {} main :: () { f().| }")
+        ("modules/Lib.jai" . "Other :: struct { other: int; } f :: (x: int) -> Other {}"))
+    (should (equal (jai-ts-mode-test-candidates) '("value")))))
+
+(ert-deftest jai-ts-mode-nominal-call-arity ()
+  "Complete calls exclude missing required arguments and allow defaults."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#import \"Lib\";
+init :: () {}
+main :: (t: Table) { init(); init(*t); init(*t, 4); }")
+        ("modules/Lib.jai" . "Table :: struct {}\ninit :: (t: *Table, n := 0) {}"))
+    (search-forward "init(") (backward-char)
+    (should (equal (jai-ts-mode-test-targets "init") '(("app.jai" 2 0))))
+    (dotimes (_ 2)
+      (search-forward "init(") (backward-char)
+      (should (equal (jai-ts-mode-test-targets "init") '(("Lib.jai" 2 0)))))))
+
 (ert-deftest jai-ts-mode-nominal-module-identity ()
   (jai-ts-mode-test-project
       '(("app.jai" . "A :: #import \"A\"; B :: #import \"B\";

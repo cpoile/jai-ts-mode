@@ -63,8 +63,10 @@ continues consuming positional arguments until the next named argument."
 
 (declare-function jai-ts-mode-types-narrow "jai-ts-mode-types" (matches args locals call))
 
-(defun jai-ts-mode-call-filter (entries call locals)
-  "Verify all ENTRIES before narrowing overloads with known arguments."
+(defun jai-ts-mode-call-filter (entries call locals &optional complete)
+  "Verify all ENTRIES before narrowing overloads with known arguments.
+For COMPLETE calls require non-default parameters.  Eldoc also needs
+signatures whose remaining arguments the user has yet to enter."
   (when (jai-ts-mode-index-hydrate-entries entries t)
     (if (or (not (cdr entries)) (not (equal (treesit-node-type call) "call_expression"))
             ;; One #if branch may provide an alias to a callback instead
@@ -73,10 +75,15 @@ continues consuming positional arguments until the next named argument."
                                        (not (equal (jai-ts-mode-entry-kind e) "procedure_declaration"))))
                       entries)) entries
       (let* ((args (jai-ts-mode-call--arguments call))
+             (check-arity (and complete (not (treesit-node-check call 'has-error))))
              (matches
               (cl-loop for entry in entries
-                       for pairs = (jai-ts-mode-call--match (jai-ts-mode-entry-parameters entry) args)
+                       for params = (jai-ts-mode-entry-parameters entry)
+                       for pairs = (jai-ts-mode-call--match params args)
                        when (and (not (eq pairs :invalid))
+                                 (or (not check-arity)
+                                     (cl-loop for p in params
+                                              always (or (nth 2 p) (nth 5 p) (assq p pairs))))
                                  (cl-loop for (param . value) in pairs
                                           always (jai-ts-mode-call--compatible
                                                   (jai-ts-mode-call--known-type value locals)

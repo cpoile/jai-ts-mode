@@ -59,7 +59,7 @@
                   (when-let* ((id (treesit-node-child-by-field-name fn "member")))
                     (jai-ts-mode-types-lookup (treesit-node-text id t) id))))))
          (cl-loop for e in (jai-ts-mode-index-hydrate-entries
-                            (jai-ts-mode-call-filter entries call locals))
+                            (jai-ts-mode-call-filter entries call locals t))
                   for param = (jai-ts-mode-targets--parameter e name)
                   when param collect param))))))
 
@@ -78,7 +78,7 @@
       (jai-ts-mode-call-filter
        (jai-ts-mode-local-overloads scope name)
        (and (equal (treesit-node-field-name node) "function") (treesit-node-parent node))
-       (jai-ts-mode-visible-locals node (treesit-node-start node))))))
+       (jai-ts-mode-visible-locals node (treesit-node-start node)) t))))
 
 (defun jai-ts-mode-targets-member-declaration-p (node)
   "Whether NODE declares an aggregate member, including a promoted field."
@@ -100,7 +100,7 @@ SHARED is a common table for unqualified names in a reference search."
            (entries (jai-ts-mode-types-lookup name node shared)))
       (if (and (cdr entries) fn (equal (treesit-node-field-name fn) "function"))
           (jai-ts-mode-call-filter entries (treesit-node-parent fn)
-                                   (jai-ts-mode-visible-locals node (treesit-node-start node)))
+                                   (jai-ts-mode-visible-locals node (treesit-node-start node)) t)
         entries)))))
 
 (provide 'jai-ts-mode-targets)

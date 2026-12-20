@@ -171,7 +171,9 @@ Arguments are interpreted in the caller's scope, including outer bindings."
                        (shared shared)
                        (t (jai-ts-mode-types--view namespace)))))
       (when jai-ts-mode-types--views (puthash namespace view jai-ts-mode-types--views))
-      (jai-ts-mode-index-get name view))))
+      (if (and node (equal (treesit-node-field-name node) "function"))
+          (jai-ts-mode-index-call-entries name view)
+        (jai-ts-mode-index-get name view)))))
 
 (defvar jai-ts-mode-types--path nil)
 
@@ -926,7 +928,7 @@ Never use the assignment operator or guess from a unique operator name."
                 ;; Compare resolved declarations, since two files can use
                 ;; the same spelling for different private return types.
                 (types (delete-dups
-                        (cl-loop for e in (jai-ts-mode-call-filter (car selected) node locals)
+                        (cl-loop for e in (jai-ts-mode-call-filter (car selected) node locals t)
                                  ;; A void overload cannot provide a receiver.
                                  ;; A callback alias has an unknown return and
                                  ;; must prevent inference from one branch.

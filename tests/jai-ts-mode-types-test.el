@@ -30,7 +30,7 @@ main :: (p: M.P, v: M.V) { " expr "| }"))
 (ert-deftest jai-ts-mode-types-ambiguous ()
   (dolist (expr '("make()." "items." "missing.V." "unknown."))
     (with-temp-buffer
-      (insert "V :: struct { x: int; } make :: () -> V {} make :: (x: int) -> int {}
+      (insert "V :: struct { x: int; } make :: () -> V {} make :: (x: int = 0) -> int {}
 main :: (items: []V) { " expr "| }")
       (delay-mode-hooks (jai-ts-mode))
       (should-not (jai-ts-mode-test-candidates)))))
@@ -68,7 +68,7 @@ main :: (a: A, b: B) { copy := a; { a: B; " expr "| } }")
       (should (equal '("first") (jai-ts-mode-test-candidates)))))
   (with-temp-buffer
     (insert "A :: struct { x: int; } B :: struct { y: int; }
-main :: () { foo :: () -> A {} foo :: (x:int) -> B {} foo().| }")
+main :: () { foo :: () -> A {} foo :: (x:int = 0) -> B {} foo().| }")
     (delay-mode-hooks (jai-ts-mode))
     (should-not (jai-ts-mode-test-candidates))))
 

@@ -42,7 +42,7 @@ main :: () {
                   ("modules/Tools.jai" . "tool :: () {}")
                   ("sdk/modules/Tools.jai" . "tool :: () {}")
                   ("sdk/modules/Base/module.jai" . "#load \"base.jai\";")
-                  ("sdk/modules/Base/base.jai" . "base :: () {}\nbase :: (x: int) {}")))
+                  ("sdk/modules/Base/base.jai" . "base :: () {}\nbase :: (x: int = 1) {}")))
          buffers)
     (unwind-protect
         (progn
