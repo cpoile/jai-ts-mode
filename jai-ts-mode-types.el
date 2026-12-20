@@ -27,6 +27,38 @@ Never enter methods, nested aggregates or expressions in conditions."
           (_ (push node result)))))
     (nreverse result)))
 
+(defun jai-ts-mode-types--field (statement)
+  "Unwrap only the declaration of an overlay, never its offset expression."
+  (if (equal (treesit-node-type statement) "overlay_statement")
+      (or (jai-ts-mode-index-child statement "variable_declaration")
+          (jai-ts-mode-index-child statement "using_statement"))
+    statement))
+
+(defvar jai-ts-mode-types--memo nil)
+
+(defun jai-ts-mode-types--overlay-targets (name node)
+  "Find the storage field NAME in NODE's named or anonymous aggregate."
+  (when-let* ((owner (jai-ts-mode--member-owner (treesit-node-parent node)))
+              (block (jai-ts-mode-index-child owner "block")))
+    ;; Multiple overlays often share an anchor.  Scan the owner just once
+    ;; per name in a reference search, and hydrate only matching fields.
+    (let* ((memo jai-ts-mode-types--memo)
+           (key (and memo (list 'overlay (current-buffer) (treesit-node-start owner) name)))
+           (hit (if memo (gethash key memo :absent) :absent)))
+      (if (not (eq hit :absent)) hit
+        (let (matches)
+          (dolist (statement (jai-ts-mode-types--member-nodes block))
+            (let ((field (jai-ts-mode-types--field statement)))
+              (when (equal (treesit-node-type field) "using_statement")
+                (setq field (jai-ts-mode-index-child field "variable_declaration")))
+              (when (equal (treesit-node-type field) "variable_declaration")
+                (dolist (id (treesit-node-children field t))
+                  (when (and (jai-ts-mode-declaration-name-p id)
+                             (equal (jai-ts-mode--identifier id) name))
+                    (push (jai-ts-mode-index--entry field id buffer-file-name 'member) matches))))))
+          (setq matches (nreverse matches))
+          (if memo (puthash key matches memo) matches))))))
+
 (defun jai-ts-mode-types--read-members (entry)
   "Read direct members, including the constants declared as struct parameters."
   (save-restriction
@@ -51,10 +83,11 @@ Never enter methods, nested aggregates or expressions in conditions."
                                               field parent)))
                               (list 'conditional-member (treesit-node-start branch) (treesit-node-end branch)))
                           scope))
+                 (field (jai-ts-mode-types--field field))
                  (filter (and (equal (treesit-node-type field) "using_statement")
                               (jai-ts-mode-index-using field))))
             (when filter (setq field (or (jai-ts-mode-index-child field "variable_declaration") field)))
-            (dolist (name (treesit-node-children field t))
+            (dolist (name (and field (treesit-node-children field t)))
               (when (jai-ts-mode-declaration-name-p name)
                 (push (jai-ts-mode-index--entry field name (jai-ts-mode-entry-file entry)
                                                 scope nil filter)
@@ -132,8 +165,6 @@ Arguments are interpreted in the caller's scope, including outer bindings."
       (jai-ts-mode-index-get name view))))
 
 (defvar jai-ts-mode-types--path nil)
-
-(defvar jai-ts-mode-types--memo nil)
 
 (defvar jai-ts-mode-types--remaining nil
   "Remaining distinct expansions in one aggregate promotion graph.")
@@ -689,12 +720,15 @@ Check locals, promotions and enclosing parameters before SHARED or the index."
 
 (defun jai-ts-mode-types-lookup (name node &optional shared)
   "Resolve NAME at NODE, using SHARED for global reference candidates."
-  (if (and node (equal (treesit-node-field-name node) "member"))
-      (let* ((obj (treesit-node-child (treesit-node-parent node) 0 t))
-             (locals (jai-ts-mode-visible-locals node (treesit-node-start node)))
-             (members (car (jai-ts-mode-types--expression obj locals 0 0))))
-        (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) members))
-    (car (jai-ts-mode-types--select name node nil shared))))
+  (cond
+   ((and node (jai-ts-mode--overlay-anchor-p node))
+    (jai-ts-mode-types--overlay-targets name node))
+   ((and node (equal (treesit-node-field-name node) "member"))
+    (let* ((obj (treesit-node-child (treesit-node-parent node) 0 t))
+           (locals (jai-ts-mode-visible-locals node (treesit-node-start node)))
+           (members (car (jai-ts-mode-types--expression obj locals 0 0))))
+      (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) members)))
+   (t (car (jai-ts-mode-types--select name node nil shared)))))
 
 (provide 'jai-ts-mode-types)
 ;;; jai-ts-mode-types.el ends here

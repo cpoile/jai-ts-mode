@@ -158,6 +158,9 @@ the following cases.
   use the members of =Table=. If the procedure returns =T=, the caller
   keeps its concrete specialization. Interface and list restrictions
   do not provide a single concrete set of members inside the procedure.
+- Fields declared with =#overlay= support completion and navigation.
+  For example, =v.xyz.yz= follows both overlaid fields. On a simple
+  =#overlay (x)=, =M-.= on =x= visits the original field.
 - Completion includes members declared in either branch of a struct or
   enum =#if=. When multiple declarations match, =M-.= can offer both.
   The resolver skips further member suggestions when the type is ambiguous.

@@ -350,7 +350,9 @@ VALUE is the matching initializer, or :unknown outside a source scan."
                                               (treesit-node-child-by-field-name part "type")))
                                when rtype collect (treesit-node-text rtype t))))
            (result-text (and result (treesit-node-text result t)))
-           (doc (jai-ts-mode-index--doc node)))
+           (doc (jai-ts-mode-index--doc
+                 (if (equal kind "variable_declaration")
+                     (jai-ts-mode--field-statement node) node))))
       ;; Publish atomically with `line' last so an interrupt never leaves
       ;; a partially hydrated entry marked as complete.
       (let ((inhibit-quit t))

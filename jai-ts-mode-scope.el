@@ -6,11 +6,21 @@
 (require 'seq)
 (require 'treesit)
 
-(defun jai-ts-mode--member-owner (decl)
-  "Return the aggregate owning DECL, crossing only static branches and using."
+(defun jai-ts-mode--field-statement (decl)
+  "Return the outer declaration statement for a field DECL."
   (let ((p (treesit-node-parent decl)))
     (when (equal (treesit-node-type p) "using_statement")
-      (setq p (treesit-node-parent p)))
+      (setq decl p p (treesit-node-parent p)))
+    (if (equal (treesit-node-type p) "overlay_statement") p decl)))
+
+(defun jai-ts-mode--overlay-anchor-p (node)
+  "Whether NODE names the storage field in a simple #overlay (field)."
+  (and (equal (treesit-node-type node) "identifier")
+       (equal (treesit-node-type (treesit-node-parent node)) "overlay_statement")))
+
+(defun jai-ts-mode--member-owner (decl)
+  "Return the aggregate owning DECL, crossing field wrappers and static branches."
+  (let ((p (treesit-node-parent (jai-ts-mode--field-statement decl))))
     (when (equal (treesit-node-type p) "block")
       (setq p (treesit-node-parent p)))
     (while (member (treesit-node-type p)
@@ -27,6 +37,7 @@
   (let ((text (treesit-node-text node t)))
     (if (and text (string-search "\\" text)
              (or (equal (treesit-node-field-name node) "member")
+                 (jai-ts-mode--overlay-anchor-p node)
                  (and (equal (treesit-node-field-name node) "name")
                       (equal (treesit-node-type (treesit-node-parent node)) "field_initializer")
                       (equal (treesit-node-type (treesit-node-parent (treesit-node-parent node)))
@@ -248,6 +259,7 @@ Inner scopes take precedence.  Implicit iterators mask outer variables."
                  bindings)))
           (when (and (cadr binding)
                      (not (equal (treesit-node-field-name id) "member"))
+                     (not (jai-ts-mode--overlay-anchor-p id))
                      (not (and (equal (treesit-node-type (treesit-node-parent id))
                                       "field_initializer")
                                (equal (treesit-node-field-name id) "name"))))
