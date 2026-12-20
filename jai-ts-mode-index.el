@@ -604,12 +604,23 @@ Dropping stale candidates could make an ambiguous overload look unique."
 (defconst jai-ts-mode-index-read-operators '("operator []" "operator *[]")
   "Canonical index keys for subscript reads, never identifier completions.")
 
+(defun jai-ts-mode-index--context-declaration-p (node)
+  "Return non-nil if a leading #add_context directive applies to NODE."
+  (cl-loop for i below (treesit-node-child-count node t)
+           for child = (treesit-node-child node i t)
+           while (or (treesit-node-check child 'extra)
+                     (equal (treesit-node-type child) "compiler_directive"))
+           thereis (equal (treesit-node-text child t) "#add_context")))
+
 (defun jai-ts-mode-index--scan (file &optional parser light)
   "Collect declarations in source order, retaining no parser nodes.
 When LIGHT is non-nil, omit detail fields and hydrate them on demand."
   (save-restriction
     (widen)
     (let ((jai-ts-mode-index--line (unless light (cons (point-min) 1)))
+          (context (save-excursion
+                     (goto-char (point-min))
+                     (search-forward "#add_context" nil t)))
           jai-ts-mode-index--summary entries)
       (cl-labels
           ((walk-children (parent scope using)
@@ -636,6 +647,10 @@ When LIGHT is non-nil, omit detail fields and hydrate them on demand."
                    ((or "static_if_statement" "static_if_case_statement" "switch_case"
                         "block" "expression_statement")
                     (walk-children node scope using))
+                   ;; Context members have a separate receiver.  Skip the
+                   ;; whole declaration, including any enclosing using.
+                   ((guard (and context (eq (char-after (treesit-node-start node)) ?#)
+                                (jai-ts-mode-index--context-declaration-p node))) nil)
                    ("using_statement"
                     (walk-children node scope (jai-ts-mode-index-using node)))
                    ("identifier"
