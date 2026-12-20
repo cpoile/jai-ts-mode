@@ -41,5 +41,20 @@
       (when (= i 0) (should (nth 3 (syntax-ppss 22))))
       (should-not (nth 8 (syntax-ppss (point-max)))))))
 
+(ert-deftest jai-ts-mode-string-query-reuse ()
+  "Editing should never compile the delimited string query per keystroke."
+  (let ((jai-ts-mode--string-query nil)
+        (jai-ts-mode-enable-tools nil))
+    (with-temp-buffer
+      (insert "f :: () { foo(); }\nx :: #string TAG\n/* literal\nTAG;")
+      (jai-ts-mode)
+      (syntax-ppss (point-max))
+      (let ((query jai-ts-mode--string-query))
+        (should query)
+        (dotimes (_ 3)
+          (goto-char 1) (search-forward "foo") (insert "o")
+          (should-not (nth 8 (syntax-ppss (point-max))))
+          (should (eq query jai-ts-mode--string-query)))))))
+
 (provide 'jai-ts-mode-string-test)
 ;;; jai-ts-mode-string-test.el ends here

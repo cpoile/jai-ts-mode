@@ -199,10 +199,15 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
           (when (equal (treesit-node-type node) "heredoc_body")
             (syntax-ppss-flush-cache (treesit-node-start node)))))))))
 
+(defvar jai-ts-mode--string-query nil
+  "Compiled on first use so loading the mode requires no installed grammar.")
+
 (defun jai-ts-mode--syntax-propertize (beg end)
   "Fence delimited strings between BEG and END for Emacs syntax commands."
+  (unless jai-ts-mode--string-query
+    (setq jai-ts-mode--string-query (treesit-query-compile 'jai '((heredoc_body) @body))))
   (dolist (body (treesit-query-capture (treesit-buffer-root-node 'jai)
-                                      '((heredoc_body) @body) beg end t))
+                                      jai-ts-mode--string-query beg end t))
     (let ((start (treesit-node-start body)) (stop (treesit-node-end body)))
       (when (< start stop)
         ;; After a terminator repair the previous parse may have cached a
