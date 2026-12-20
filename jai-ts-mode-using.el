@@ -41,7 +41,7 @@
              ;; Exclude signatures of callbacks and nested procedures.
              (treesit-node-eq (treesit-node-parent (treesit-node-parent parent))
                               (treesit-node-parent body))
-           (and (equal (treesit-node-type parent) "block")
+           (and (jai-ts-mode--block-start parent)
                 (<= (treesit-node-start body) (treesit-node-start parent))
                 (< pos (treesit-node-end parent)))))))
 

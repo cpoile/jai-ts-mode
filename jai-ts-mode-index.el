@@ -1915,7 +1915,8 @@ a module, the root and declaring file in NAMESPACE determine visibility."
 
 (defvar jai-ts-mode-index--open-query
   (treesit-query-compile
-   'jai '((block (expression_statement (import) @open)))))
+   'jai '((block (expression_statement (import) @open))
+          (switch_case (expression_statement (import) @open)))))
 
 (defvar-local jai-ts-mode-index--open-cache nil
   "Last procedure's import specs and block bounds, without parser nodes.")
@@ -1930,8 +1931,9 @@ a module, the root and declaring file in NAMESPACE determine visibility."
           (dolist (import (treesit-query-capture root jai-ts-mode-index--open-query nil nil t))
             (when-let* ((spec (jai-ts-mode-source-directive import))
                         ((memq (car spec) '(module file dir)))
-                        (block (treesit-node-parent (treesit-node-parent import))))
-              (push (list (treesit-node-start block) (treesit-node-end block) spec) imports))))
+                        (block (treesit-node-parent (treesit-node-parent import)))
+                        (start (jai-ts-mode--block-start block)))
+              (push (list start (treesit-node-end block) spec) imports))))
         (setq jai-ts-mode-index--open-cache (cons key (nreverse imports)))))
     (cdr jai-ts-mode-index--open-cache)))
 

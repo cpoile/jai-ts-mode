@@ -141,6 +141,16 @@ Flatten newlines one-for-one so xref can highlight the original span."
       (setq root parent))
     root))
 
+(defun jai-ts-mode--block-start (node)
+  "Return the beginning of NODE's lexical body, excluding case labels."
+  (pcase (treesit-node-type node)
+    ("block" (treesit-node-start node))
+    ("switch_case"
+     (let ((part (treesit-node-child node 0)))
+       (while (and part (not (equal (treesit-node-type part) ";")))
+         (setq part (treesit-node-next-sibling part)))
+       (and part (treesit-node-end part))))))
+
 (defun jai-ts-mode--binding (id &optional trusted root)
   "Return (NAME ID START END OWNER) for a lexical declaration.
 An absent OWNER means the name is also visible to nested procedures.
@@ -159,15 +169,14 @@ When ROOT is non-nil, use it to avoid parent walks on direct body locals."
            scope start)
       (pcase kind
         ("mixed_assignment"
-         (when (and owner (equal (treesit-node-type parent) "block")
+         (when (and owner (jai-ts-mode--block-start parent)
                     (jai-ts-mode-declaration-name-p id))
            (setq scope parent start (treesit-node-end decl))))
         ((or "variable_declaration" "const_declaration" "procedure_declaration"
              "struct_declaration" "enum_declaration")
-         (when (and (equal kind "variable_declaration")
-                    (equal (treesit-node-type parent) "using_statement"))
+         (when (equal (treesit-node-type parent) "using_statement")
            (setq parent (treesit-node-parent parent)))
-         (when (and owner (equal (treesit-node-type parent) "block")
+         (when (and owner (setq start (jai-ts-mode--block-start parent))
                     (not (jai-ts-mode--member-owner decl)))
            (setq scope parent)
            ;; A variable initializer can refer to the outer binding.
