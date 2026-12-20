@@ -1583,7 +1583,7 @@ With INCLUDE-CURRENT keep the whole graph in source order for shared use."
 ;; A shared application owns imported and module-level declarations.  Never
 ;; mutate its tables when a file has private names or an edited declaration.
 (cl-defstruct (jai-ts-mode-index--base (:constructor jai-ts-mode-index--make-base))
-  imports public sources aliases expires versions names imported modules buckets)
+  imports public sources aliases expires versions names imported modules buckets alternatives)
 (cl-defstruct (jai-ts-mode-index--view (:constructor jai-ts-mode-index--make-view))
   base overlay matches)
 
@@ -1727,6 +1727,68 @@ Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
             (puthash key base jai-ts-mode-index--applications))
           base)))))
 
+(defun jai-ts-mode-index--load-arms (entry)
+  "Return the enclosing (IF-POSITION . ARM) pairs of a literal #load ENTRY."
+  (let ((node (treesit-node-at (jai-ts-mode-entry-pos entry) 'jai))
+        parent arms)
+    (while (setq parent (treesit-node-parent node))
+      (when (and (equal (treesit-node-type parent) "static_if_statement")
+                 (member (treesit-node-field-name node) '("consequence" "alternative")))
+        (push (cons (treesit-node-start parent) (treesit-node-field-name node)) arms))
+      (setq node parent))
+    arms))
+
+(defun jai-ts-mode-index--opposite-loads (load incoming loaders)
+  "Find direct leaves opposite LOAD within its parsed parent file."
+  (when-let* (((not (treesit-node-check (treesit-buffer-root-node 'jai) 'has-error)))
+              (arms (jai-ts-mode-index--load-arms load)))
+    (cl-loop for path being the hash-keys of incoming using (hash-values other)
+             when (and (not (eq other :multiple))
+                       (not (gethash path loaders))
+                       (equal (jai-ts-mode-entry-file load) (jai-ts-mode-entry-file other))
+                       (cl-loop for (pos . arm) in (jai-ts-mode-index--load-arms other)
+                                for match = (assq pos arms)
+                                thereis (and match (not (equal arm (cdr match))))))
+             collect path)))
+
+(defun jai-ts-mode-index--alternative-leaves (graph file)
+  "Find sibling leaves loaded exclusively in arms incompatible with FILE.
+Only use direct, unique #load edges from one common parent.  Keep both
+branches visible in that parent, and never evaluate the condition."
+  (let ((incoming (make-hash-table :test #'equal))
+        (loaders (make-hash-table :test #'equal))
+        (paths (make-hash-table :test #'equal)))
+    (catch 'uncertain
+      (dolist (source graph) (puthash (car source) t paths))
+      (pcase-dolist (`(,path . ,entries) graph)
+        (dolist (entry entries)
+          (when (eq (car (jai-ts-mode-entry-spec entry)) 'load)
+            (when (equal path file) (throw 'uncertain nil))
+            (puthash path t loaders)
+            (when-let* ((target (jai-ts-mode-index-target entry)))
+              ;; A second spelling of a canonical path could be another
+              ;; incoming edge.  Do not attempt a proof in that graph.
+              (unless (gethash target paths)
+                (jai-ts-mode-index--observe-alias target)
+                (throw 'uncertain nil))
+              (puthash target (if (gethash target incoming) :multiple entry) incoming)))))
+      (when-let* ((load (gethash file incoming))
+                  ((not (eq load :multiple))))
+        (jai-ts-mode-index--read-source
+         load (lambda () (jai-ts-mode-index--opposite-loads load incoming loaders)))))))
+
+(defun jai-ts-mode-index--alternatives (base)
+  "Cache only the most recent leaf proof for a validated BASE."
+  (unless (equal buffer-file-name (car (jai-ts-mode-index--base-alternatives base)))
+    ;; A previously missing load can become a second path to an existing
+    ;; leaf without changing the list of files in the canonical graph.
+    (let ((jai-ts-mode-index--observed (jai-ts-mode-index--base-versions base)))
+      (setf (jai-ts-mode-index--base-alternatives base)
+            (cons buffer-file-name
+                  (jai-ts-mode-index--alternative-leaves
+                   (jai-ts-mode-index--base-sources base) buffer-file-name)))))
+  (cdr (jai-ts-mode-index--base-alternatives base)))
+
 (defun jai-ts-mode-index--file-view (base entries)
   "Overlay private declarations and replace stale names from this file."
   (let* ((public (jai-ts-mode-index--base-public base))
@@ -1746,12 +1808,18 @@ Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
             (unless (gethash name current) (puthash name nil current))))
         (maphash
          (lambda (name values)
-           (puthash name
-                    (or (append values
-                                (seq-remove (lambda (e) (equal (jai-ts-mode-entry-file e) buffer-file-name))
-                                            (gethash name public)))
-                        (gethash name (jai-ts-mode-index--base-imports base)))
-                    overlay))
+           (let ((others (seq-remove (lambda (e) (equal (jai-ts-mode-entry-file e) buffer-file-name))
+                                     (gethash name public))))
+             ;; Only competing aggregate declarations need branch analysis.
+             (when-let* ((others) (values) (buffer-file-name)
+                         ((member (jai-ts-mode-entry-kind (car values))
+                                  '("struct_declaration" "enum_declaration")))
+                         (excluded (jai-ts-mode-index--alternatives base)))
+               (setq others (seq-remove (lambda (e) (member (jai-ts-mode-entry-file e) excluded))
+                                        others)))
+             (puthash name (or (append values others)
+                               (gethash name (jai-ts-mode-index--base-imports base)))
+                      overlay)))
          current)))
     (maphash (lambda (name values) (puthash name values overlay))
              (jai-ts-mode-index--table (nreverse private)))

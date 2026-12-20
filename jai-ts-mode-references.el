@@ -62,6 +62,9 @@ Let the ordinary resolver handle reexports and other uncertain cases."
     ;; A graph deduplicated by truename may include a symlink in place
     ;; of this path.  Full resolution overlays the visiting spelling.
     (when-let* (((assoc buffer-file-name jai-ts-mode-index--graph))
+                ;; A sibling loaded by the other arm of #if may define
+                ;; the same aggregate.  Let the file overlay decide.
+                ((not (cdr shared)))
                 (found (or private shared
                           (and (seq-some (lambda (e) (equal (jai-ts-mode-index-target e)
                                                            (jai-ts-mode-entry-file target))) imports)
@@ -240,9 +243,13 @@ A modified symlink can keep its buffer tick across a change of target."
         (jai-ts-mode-index--with-scratch
           (pcase-dolist (`(,file . ,entries) graph)
             (puthash file (if (seq-some (lambda (e)
-                                          (and (eq 'file (jai-ts-mode-entry-scope e))
-                                               (or (not jai-ts-mode-references--aggregate)
-                                                   (equal name (jai-ts-mode-entry-name e)))))
+                                          (or (and (eq 'file (jai-ts-mode-entry-scope e))
+                                                   (or (not jai-ts-mode-references--aggregate)
+                                                       (equal name (jai-ts-mode-entry-name e))))
+                                              ;; A conditional sibling may need its own overlay.
+                                              (and (equal name (jai-ts-mode-entry-name e))
+                                                   (member (jai-ts-mode-entry-kind e)
+                                                           '("struct_declaration" "enum_declaration")))))
                                         entries)
                               'private 'shared)
                      members))
