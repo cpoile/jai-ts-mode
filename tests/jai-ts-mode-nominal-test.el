@@ -35,6 +35,49 @@ main :: (a: Alias, b: Box(Item), p: *Box(Item), o: Other) { ")
       (goto-char 1) (search-forward "read ::") (backward-char 3)
       (should (length= (jai-ts-mode-test-targets "read" t) 1)))))
 
+(ert-deftest jai-ts-mode-nominal-field-round-trip ()
+  "Only the matching overload sees direct, promoted and inferred fields."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "#import \"Tables\"; #import \"Locks\";
+State :: struct { mutex: Mutex; table: Table(int); }
+New :: ($T: Type) -> *T {}
+run :: (using s: *State) {
+    u := New(State);
+    init(*u.mutex);
+    init(*s.table);
+    init(*mutex);
+    init(*table);
+}")
+        ("modules/Tables.jai" . "Table :: struct (K: Type) {}\ninit :: (using t: *Table) {}")
+        ("modules/Locks.jai" . "Mutex :: struct {}\ninit :: (m: *Mutex) {}"))
+    (let ((jai-ts-mode-reference-scope 'project))
+      (cl-letf (((symbol-function 'project-current) (lambda (&rest _) (cons 'transient root)))
+                ((symbol-function 'project-files) (lambda (&rest _) '("app.jai"))))
+        (dolist (file '("Locks.jai" "Tables.jai" "Locks.jai" "Tables.jai"))
+          (search-forward "init(") (backward-char)
+          (should (equal (jai-ts-mode-test-targets "init") (list (list file 2 0)))))
+        (with-current-buffer (find-file-noselect "modules/Tables.jai")
+          (jai-ts-mode)
+          (search-forward "init")
+          (should (equal (jai-ts-mode-test-targets "init" t)
+                         '(("app.jai" 7 4) ("app.jai" 9 4)))))))))
+
+(ert-deftest jai-ts-mode-nominal-field-scopes ()
+  "Resolve field types in their defining module, respecting nested shadowing."
+  (jai-ts-mode-test-project
+      '(("app.jai" . "M :: #import \"M\";
+Item :: struct {}
+pick :: (p: *Item) {}
+pick :: (p: *M.Item) {}
+main :: (s: M.State, bad: M.Unknown) { pick(*s.field); pick(*bad.field); }")
+        ("modules/M.jai" . "Item :: struct {}
+State :: struct { field: Item; }
+Unknown :: struct (Item: Type) { field: Item; }"))
+    (search-forward "pick(") (backward-char)
+    (should (equal (jai-ts-mode-test-targets "pick") '(("app.jai" 4 0))))
+    (search-forward "pick(") (backward-char)
+    (should (length= (jai-ts-mode-test-targets "pick") 2))))
+
 (ert-deftest jai-ts-mode-nominal-module-identity ()
   (jai-ts-mode-test-project
       '(("app.jai" . "A :: #import \"A\"; B :: #import \"B\";

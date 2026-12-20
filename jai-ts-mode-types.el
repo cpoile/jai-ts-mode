@@ -337,6 +337,14 @@ MODE `siblings' also lets a field type refer to another field's type."
     (when (and (null names) (length= entries 1))
       (cons (car entries) namespace))))
 
+(defun jai-ts-mode-types--type-scope (name scope)
+  "Walk out of aggregate scopes until NAME is bound or a source scope remains."
+  (while (and (jai-ts-mode-types--instance-p scope)
+              (not (assoc name (jai-ts-mode-types--instance-bindings scope)))
+              (not (jai-ts-mode-types--nested name scope)))
+    (setq scope (jai-ts-mode-types--instance-origin scope)))
+  scope)
+
 (defun jai-ts-mode-types--nominal (type namespace locals node &optional actual depth)
   "Identify a struct by pointer depth, declaring file and source position.
 An ACTUAL argument may instantiate a generic struct.  A specialized
@@ -352,7 +360,8 @@ formal is left unknown since its arguments could impose extra constraints."
                   (names (split-string (match-string 2 head) "\\."))
                   ((not (and node (not namespace) (not (assoc (car names) locals))
                              (jai-ts-mode-types--enclosing-parameter (car names) node))))
-                  (target (jai-ts-mode-types--qualified names namespace locals nil node))
+                  (target (jai-ts-mode-types--qualified
+                           names (jai-ts-mode-types--type-scope (car names) namespace) locals nil node))
                   (entry (car target)))
         (pcase (jai-ts-mode-entry-kind entry)
           ("struct_declaration"
@@ -369,8 +378,42 @@ formal is left unknown since its arguments could impose extra constraints."
   "Skip comments before a parenthesized expression."
   (seq-find (lambda (n) (not (treesit-node-check n 'extra))) (treesit-node-children node t)))
 
+(defun jai-ts-mode-types--select-member (expr obj)
+  "Return the entries for EXPR's member and its type scope in resolved OBJ."
+  (let* ((name (jai-ts-mode--identifier (treesit-node-child-by-field-name expr "member")))
+         (entries (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) (car obj)))
+         (type (and entries (jai-ts-mode-entry-type (car entries))))
+         (mode (and type (string-search "." type) 'siblings)))
+    (cons entries (or (jai-ts-mode-types--nested-scope obj mode) (cdr obj)))))
+
+(defvar jai-ts-mode-types--resolving-operand nil
+  "Prevent a receiver initializer from recursively narrowing field arguments.")
+
+(defun jai-ts-mode-types--operand-declaration (node locals)
+  "Resolve a unique annotated value in its own lexical or aggregate scope."
+  (let* ((member (equal (treesit-node-type node) "member_expression"))
+         (name (unless member (treesit-node-text node t)))
+         (selected
+          (cond
+           ((and name (assoc name locals)) (list (jai-ts-mode-types--lookup name nil locals node)))
+           (jai-ts-mode-types--resolving-operand nil)
+           (t
+            (let ((jai-ts-mode-types--resolving-operand t))
+              (if member
+                  (jai-ts-mode-types--select-member
+                   node (jai-ts-mode-types--expression
+                         (treesit-node-child-by-field-name node "object") locals 0 0))
+                (jai-ts-mode-types--select name node locals)))))))
+    (when-let* (((length= (car selected) 1))
+                (entry (caar selected))
+                ((member (jai-ts-mode-entry-kind entry) '("parameter" "variable_declaration")))
+                (type (jai-ts-mode-types--declared-type entry)))
+      (jai-ts-mode-types--nominal
+       type (jai-ts-mode-types--origin entry (cdr selected))
+       (jai-ts-mode-types--locals entry) (jai-ts-mode-types--local-node entry) t))))
+
 (defun jai-ts-mode-types--operand (node locals)
-  "Identify an annotated operand without recursively inferring other calls."
+  "Identify an annotated operand, accounting for address and dereference."
   (let ((delta 0))
     (while (pcase (treesit-node-type node)
              ("parenthesized_expression" (setq node (jai-ts-mode-types--inner node)))
@@ -385,15 +428,8 @@ formal is left unknown since its arguments could impose extra constraints."
                   (setq node (treesit-node-child-by-field-name node "operand")))))))
     (when-let* ((base
                  (pcase (treesit-node-type node)
-                   ("identifier"
-                    (when-let* ((entries (jai-ts-mode-types--lookup (treesit-node-text node t) nil locals node))
-                                ((length= entries 1))
-                                (entry (car entries))
-                                ((member (jai-ts-mode-entry-kind entry) '("parameter" "variable_declaration")))
-                                (type (jai-ts-mode-types--declared-type entry)))
-                      (jai-ts-mode-types--nominal
-                       type (jai-ts-mode-types--origin entry nil)
-                       (jai-ts-mode-types--locals entry) (jai-ts-mode-types--local-node entry) t)))
+                   ((or "identifier" "member_expression")
+                    (jai-ts-mode-types--operand-declaration node locals))
                    ((or "cast_expression" "struct_literal")
                     (jai-ts-mode-types--nominal
                      (treesit-node-text (treesit-node-child-by-field-name node "type") t)
@@ -698,11 +734,9 @@ NODE is the source site of the type, for imports in enclosing blocks."
       (let* ((names (split-string (match-string 1 type) "\\."))
              (arg (and call (cdr names)
                        (jai-ts-mode-call-receiver (car call) (nth 1 call) (car names))))
-             (scope namespace) actual)
-        (while (and (jai-ts-mode-types--instance-p scope)
-                    (not (setq actual (assoc (car names) (jai-ts-mode-types--instance-bindings scope))))
-                    (not (jai-ts-mode-types--nested (car names) scope)))
-          (setq scope (jai-ts-mode-types--instance-origin scope)))
+             (scope (jai-ts-mode-types--type-scope (car names) namespace))
+             (actual (and (jai-ts-mode-types--instance-p scope)
+                          (assoc (car names) (jai-ts-mode-types--instance-bindings scope)))))
         (if (and actual (null (cdr names)))
             (unless args (jai-ts-mode-types--actual scope (cdr actual) indices))
           (when-let* ((target
@@ -867,12 +901,7 @@ Never use the assignment operator or guess from a unique operator name."
            (if (equal (treesit-node-type expr) "identifier")
                (jai-ts-mode-types--select (treesit-node-text expr t) expr locals)
              (when (equal (treesit-node-type expr) "member_expression")
-               (let* ((obj (recur (field expr "object") 0))
-                      (name (jai-ts-mode--identifier (field expr "member")))
-                      (entries (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) (car obj)))
-                      (type (and (car entries) (jai-ts-mode-entry-type (car entries))))
-                      (mode (and type (string-search "." type) 'siblings)))
-                 (cons entries (or (jai-ts-mode-types--nested-scope obj mode) (cdr obj))))))))
+               (jai-ts-mode-types--select-member expr (recur (field expr "object") 0))))))
       (pcase (treesit-node-type node)
         ("parenthesized_expression"
          (jai-ts-mode-types--expression (jai-ts-mode-types--inner node) locals indices (1+ depth) slot))
