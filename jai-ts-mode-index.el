@@ -377,7 +377,7 @@ VALUE is the matching initializer, or :unknown outside a source scan."
 
 (defconst jai-ts-mode-index--kinds
   '("procedure_declaration" "struct_declaration" "enum_declaration"
-    "const_declaration" "variable_declaration" "import")
+    "const_declaration" "variable_declaration" "import" "parameter")
   "Canonical kind strings shared across declaration records.")
 
 (defun jai-ts-mode-index--intern-kind (kind)
@@ -546,6 +546,18 @@ When LIGHT is non-nil, omit detail fields and hydrate them on demand."
                       ("#scope_file" (setq scope 'file))
                       ("#scope_module" (setq scope 'module))
                       ("#scope_export" (setq scope 'export))))
+                   ("module_parameters_directive"
+                    ;; Both module and program parameters are constants
+                    ;; visible to the module's loaded files, never exports.
+                    ;; Only visit direct lists, not nested callback parameters.
+                    (dolist (params (treesit-node-children node t))
+                      (when (equal (treesit-node-type params) "named_parameters")
+                        (dolist (param (treesit-node-children params t))
+                          (when-let* (((equal (treesit-node-type param) "parameter"))
+                                      (id (treesit-node-child-by-field-name param "name"))
+                                      ((not (treesit-node-check id 'missing))))
+                            (push (jai-ts-mode-index--entry param id file 'module nil nil nil light)
+                                  entries))))))
                    ((or "static_if_statement" "static_if_case_statement" "switch_case"
                         "block" "expression_statement")
                     (walk-children node scope using))
@@ -843,8 +855,8 @@ falls back to Tree-sitter for the entire file.  Affects new scans only."
   (rx (? "-") (or (seq "0x" (+ (any xdigit "_")))
                   (seq digit (* (any digit "_")) (? "." (+ (any digit "_")))))))
 
-(defun jai-ts-mode-index--fast-value ()
-  "Read a simple initializer with its mandatory semicolon."
+(defun jai-ts-mode-index--fast-value (&optional parameter)
+  "Read a simple initializer, requiring a semicolon unless in a PARAMETER."
   (cond
    ((eq (char-after) ?\") (jai-ts-mode-index--fast-balanced ?\" ?\"))
    ((jai-ts-mode-index--fast-take "#type\\_>")
@@ -862,7 +874,26 @@ falls back to Tree-sitter for the entire file.  Affects new scans only."
     (jai-ts-mode-index--fast-id)
     (when (eq (char-after) ?\()
       (jai-ts-mode-index--fast-balanced ?\( ?\)))))
-  (jai-ts-mode-index--fast-expect ?\;))
+  (unless parameter (jai-ts-mode-index--fast-expect ?\;)))
+
+(defun jai-ts-mode-index--fast-module-parameters (file entries)
+  "Prepend simple module parameters in FILE to reversed ENTRIES."
+  (jai-ts-mode-index--fast-expect ?\()
+  (unless (eq (char-after) ?\))
+    (let ((more t))
+      (while more
+        (let* ((pos (point))
+               (name (jai-ts-mode-index--fast-id)))
+          (jai-ts-mode-index--fast-expect ?:)
+          (unless (eq (char-after) ?=) (jai-ts-mode-index--fast-type))
+          (when (jai-ts-mode-index--fast-take "=")
+            (jai-ts-mode-index--fast-value t))
+          (push (jai-ts-mode-entry-create :name name :kind "parameter"
+                                          :file file :pos pos :line :unknown :scope 'module)
+                entries))
+        (setq more (jai-ts-mode-index--fast-take ",")))))
+  (jai-ts-mode-index--fast-expect ?\))
+  entries)
 
 (defun jai-ts-mode-index--fast-decl (file scope)
   "Read a single declaration or import in FILE with SCOPE."
@@ -919,8 +950,13 @@ Stop at EOF or a closing brace.  A BRANCH inherits the enclosing SCOPE."
      ((jai-ts-mode-index--fast-take "#scope_file\\_>") (setq scope 'file))
      ((jai-ts-mode-index--fast-take "#scope_module\\_>") (setq scope 'module))
      ((jai-ts-mode-index--fast-take "#scope_export\\_>") (setq scope 'export))
-     ((jai-ts-mode-index--fast-take "#\\(?:assert\\|module_parameters\\)\\_>")
+     ((jai-ts-mode-index--fast-take "#assert\\_>")
       (jai-ts-mode-index--fast-balanced ?\( ?\))
+      (jai-ts-mode-index--fast-expect ?\;))
+     ((jai-ts-mode-index--fast-take "#\\(?:module\\|program\\)_parameters\\_>")
+      (setq entries (jai-ts-mode-index--fast-module-parameters file entries))
+      (when (eq (char-after) ?\()
+        (setq entries (jai-ts-mode-index--fast-module-parameters file entries)))
       (jai-ts-mode-index--fast-expect ?\;))
      ((jai-ts-mode-index--fast-take "#if\\_>")
       ;; Leave nested conditionals to the parser.
