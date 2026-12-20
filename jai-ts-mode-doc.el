@@ -120,8 +120,8 @@ string is independent of the completion UI and retains signature faces."
     (let* ((jai-ts-mode-index-typing t)
            (node (treesit-node-at (point) 'jai))
            (locals (jai-ts-mode-visible-locals node (point))))
-      (if (eq (char-before) ?.)
-          (jai-ts-mode-index-get name (jai-ts-mode-context-at-dot (1- (point)) locals))
+      (if-let* ((table (jai-ts-mode-context-completion node (point) locals)))
+          (jai-ts-mode-index-get name table)
         (if (assoc name locals) (jai-ts-mode-types--lookup name nil locals)
           (jai-ts-mode-types-lookup name node))))))
 

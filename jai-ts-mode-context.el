@@ -88,7 +88,7 @@ Use the same neighboring syntax tokens as for a completed literal."
            (equal (treesit-node-type lhs) "types"))
       (jai-ts-mode-context--type (treesit-node-text lhs t) locals nil lhs))
      ((and (member owner '("assignment_statement" "binary_expression" "ERROR"))
-           (member (treesit-node-type op) '("=" "==" "!="))
+           (member (treesit-node-type op) '("=" "==" "!=" "|=" "&=" "^=" "~="))
            lhs
            ;; Do not infer from a named argument or multi-assignment.
            (not (and (equal (treesit-node-type op) "=")
@@ -99,9 +99,26 @@ Use the same neighboring syntax tokens as for a completed literal."
            (equal (treesit-node-type op) "return"))
       (jai-ts-mode-context--return expr)))))
 
+(defun jai-ts-mode-context--outer (expr)
+  "Find the expression that provides the type for an enum literal.
+Bitwise operations on flags and transparent wrappers keep the enum type.
+Never propagate the result of a comparison into its operands."
+  (let ((parent (treesit-node-parent expr)))
+    (while (pcase (treesit-node-type parent)
+             ("parenthesized_expression" t)
+             ("ifx_expression" (member (treesit-node-field-name expr) '("consequence" "alternative")))
+             ("unary_expression"
+              (member (treesit-node-text (treesit-node-child-by-field-name parent "operator") t)
+                      '("~" "xx")))
+             ("binary_expression"
+              (member (treesit-node-text (treesit-node-child-by-field-name parent "operator") t)
+                      '("|" "&" "^" "~"))))
+      (setq expr parent parent (treesit-node-parent expr)))
+    expr))
+
 (defun jai-ts-mode-context--members (expr locals)
   "Return enum entries expected at EXPR, or nil when uncertain."
-  (let ((resolved (jai-ts-mode-context-expected expr locals)))
+  (let ((resolved (jai-ts-mode-context-expected (jai-ts-mode-context--outer expr) locals)))
     ;; A struct may promote enum members via 'using'; it is still a struct.
     (when (seq-every-p (lambda (e) (eq (jai-ts-mode-entry-scope e) 'enum-member))
                        (car resolved))
@@ -125,6 +142,21 @@ Use the same neighboring syntax tokens as for a completed literal."
     (if-let* ((members (jai-ts-mode-context--members expr locals)))
         (jai-ts-mode-index--table members)
       (jai-ts-mode-types-at-dot dot locals))))
+
+(defun jai-ts-mode-context-completion (node start locals)
+  "Return a member table at START, or nil outside a member context.
+An empty table means a member whose receiver could not be resolved.
+Prefer the parsed receiver over punctuation, which may be separated
+from NODE by alignment whitespace or comments."
+  (cond
+   ((and (equal (treesit-node-field-name node) "member")
+         (= (treesit-node-start node) start))
+    (jai-ts-mode-index--table
+     (if (jai-ts-mode-context-literal-p node)
+         (jai-ts-mode-context--members (treesit-node-parent node) locals)
+       (jai-ts-mode-types-member-entries node locals))))
+   ((eq (char-before start) ?.)
+    (jai-ts-mode-context-at-dot (1- start) locals))))
 
 (provide 'jai-ts-mode-context)
 ;;; jai-ts-mode-context.el ends here

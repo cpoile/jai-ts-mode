@@ -1157,16 +1157,23 @@ Never use the assignment operator or guess from a unique operator name."
       (setq node (treesit-node-parent node)))
     (jai-ts-mode-index--table (car (jai-ts-mode-types--expression receiver locals 0 0)))))
 
+(defun jai-ts-mode-types-member-entries (id locals)
+  "Resolve the explicit receiver of parsed member ID in LOCALS."
+  (let* ((expr (treesit-node-parent id))
+         (receiver (if (equal (treesit-node-type expr) "member_type")
+                       (treesit-node-child expr 0 t)
+                     (treesit-node-child-by-field-name expr "object"))))
+    (car (jai-ts-mode-types--expression receiver locals 0 0))))
+
 (defun jai-ts-mode-types-lookup (name node &optional shared)
   "Resolve NAME at NODE, using SHARED for global reference candidates."
   (cond
    ((and node (jai-ts-mode--overlay-anchor-p node))
     (jai-ts-mode-types--overlay-targets name node))
    ((and node (equal (treesit-node-field-name node) "member"))
-    (let* ((obj (treesit-node-child (treesit-node-parent node) 0 t))
-           (locals (jai-ts-mode-visible-locals node (treesit-node-start node)))
-           (members (car (jai-ts-mode-types--expression obj locals 0 0))))
-      (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) members)))
+    (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e)))
+                (jai-ts-mode-types-member-entries
+                 node (jai-ts-mode-visible-locals node (treesit-node-start node)))))
    (t (car (jai-ts-mode-types--select name node nil shared)))))
 
 (provide 'jai-ts-mode-types)

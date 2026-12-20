@@ -72,10 +72,10 @@
                              (file-name-nondirectory file)))))))
 
 (defun jai-ts-mode-completion--symbols (start end)
-  (let* ((node (treesit-node-at (max (point-min) (1- end)) 'jai))
+  (let* ((node (treesit-node-at (if (< start end) start (max (point-min) (1- end))) 'jai))
          (locals (jai-ts-mode-visible-locals node start))
-         (member (eq (char-before start) ?.))
-         (table (if member (jai-ts-mode-context-at-dot (1- start) locals)
+         (member (jai-ts-mode-context-completion node start locals))
+         (table (or member
                   (jai-ts-mode-using-view (jai-ts-mode-index-view) node start)))
          (candidates (when table
                        (jai-ts-mode-index-completion-table table (unless member locals)))))
