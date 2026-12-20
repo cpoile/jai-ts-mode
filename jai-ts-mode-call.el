@@ -80,14 +80,6 @@ Use :type for explicit type arguments, :unresolved for forms like Box($T)."
                           (cons param (length (cdr pattern)))
                         :unresolved)))))
 
-(defun jai-ts-mode-call--type-argument (node)
-  "Return the type spelling at NODE, without evaluating it as a value."
-  (while (equal (treesit-node-type node) "parenthesized_expression")
-    (setq node (treesit-node-child node 0 t)))
-  (when (equal (treesit-node-type node) "directive_type")
-    (setq node (jai-ts-mode-index-child node "types")))
-  (treesit-node-text node t))
-
 (defun jai-ts-mode-call-generic (entry call result indices)
   "Map a polymorphic RESULT to (ARGUMENT . SUBSCRIPTS) at CALL.
 ARGUMENT is a type spelling for $T: Type, an expression node otherwise.
@@ -105,7 +97,7 @@ that cannot yield members.  Never look up such a variable as a global."
                (cl-loop for (key . value) in (jai-ts-mode-call--arguments call) for i from 0
                         when (and value (eq (car binding) (jai-ts-mode-call--parameter params key i)))
                         return (if (eq (cdr binding) :type)
-                                   (when-let* ((type (jai-ts-mode-call--type-argument value)))
+                                   (when-let* ((type (jai-ts-mode-index-type-argument value)))
                                      (cons type (- indices consumed)))
                                  (cons value (+ (- indices consumed) (cdr binding))))))
           :unresolved))))

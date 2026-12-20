@@ -111,8 +111,7 @@ Arguments are interpreted in the caller's scope, including outer bindings."
 
 (defun jai-ts-mode-types--locals (entry)
   "Use bindings at ENTRY's declaration, never those of a distant caller."
-  (when-let* (((eq (jai-ts-mode-entry-scope entry) 'local))
-              (node (jai-ts-mode-types--local-node entry)))
+  (when-let* ((node (jai-ts-mode-types--local-node entry)))
     (jai-ts-mode-visible-locals node (treesit-node-start node))))
 
 (defun jai-ts-mode-types--aggregate (entry ns indices)
@@ -207,28 +206,51 @@ Arguments are interpreted in the caller's scope, including outer bindings."
     (push (substring text start) args)
     (when (and (zerop level) (not (member "" args))) (nreverse args))))
 
+(defun jai-ts-mode-types--bindings (entry args)
+  "Bind ARGS to ENTRY's struct parameters, or return nil for invalid arity.
+Value parameters consume a slot and mask unrelated names, but are never
+interpreted as types.  Defaults retain their declaration environment."
+  (catch 'invalid
+    (let (bindings)
+      (dolist (param (jai-ts-mode-entry-parameters entry))
+        (let ((name (car param)) (arg (pop args)) (default (nth 5 param)))
+          (when (or (not name) (assoc name bindings) (nth 2 param) (not (or arg default)))
+            (throw 'invalid nil))
+          (push (cons name (cond ((not (equal (nth 3 param) "Type")) :value)
+                                 (arg arg)
+                                 (t (list entry default))))
+                bindings)))
+      (unless args bindings))))
+
 (defun jai-ts-mode-types--instantiate (entry ns args caller locals call node)
-  "Return direct fields of ENTRY with simple type parameters bound to ARGS."
+  "Return direct fields of ENTRY with type parameters bound to ARGS."
   (when-let* (((equal (jai-ts-mode-entry-kind entry) "struct_declaration"))
               ((jai-ts-mode-index-hydrate entry))
-              (params (jai-ts-mode-entry-parameters entry))
-              ((length= params (length args)))
-              ((seq-every-p (lambda (p) (equal (nth 3 p) "Type")) params))
+              (bindings (jai-ts-mode-types--bindings entry args))
               (fields (jai-ts-mode-types--members entry)))
     (cons fields (make-jai-ts-mode-types--instance
                   :origin (jai-ts-mode-types--origin entry ns)
-                  :bindings (cl-mapcar #'cons (mapcar #'car params) args)
-                  :caller caller :locals locals :call call :node node))))
+                  :bindings bindings :caller caller :locals locals :call call :node node))))
 
 (defun jai-ts-mode-types--actual (instance type indices)
-  "Interpret TYPE at its application site, including a result such as Box(T)."
-  (let* ((call (jai-ts-mode-types--instance-call instance))
-         (generic (and call (jai-ts-mode-call-generic (nth 0 call) (nth 1 call) type indices))))
-    (cond ((eq generic :unresolved) nil)
-          (generic (jai-ts-mode-types--argument generic (nth 2 call) (nth 3 call) (nth 1 call)))
-          (t (jai-ts-mode-types--resolve type (jai-ts-mode-types--instance-caller instance)
-                                         (jai-ts-mode-types--instance-locals instance) indices call
-                                         (jai-ts-mode-types--instance-node instance))))))
+  "Interpret TYPE at its application site, or in INSTANCE for a default."
+  (cond
+   ((eq type :value) nil)
+   ((consp type)
+    ;; A default can mention other parameters.  Bound cycles even when
+    ;; incomplete code supplies self-referential defaults.
+    (unless (or (memq type jai-ts-mode-types--path) (>= (length jai-ts-mode-types--path) 24))
+      (let ((jai-ts-mode-types--path (cons type jai-ts-mode-types--path)))
+        (jai-ts-mode-types--resolve (cadr type) instance (jai-ts-mode-types--locals (car type))
+                                    indices nil (jai-ts-mode-types--local-node (car type))))))
+   (t
+    (let* ((call (jai-ts-mode-types--instance-call instance))
+           (generic (and call (jai-ts-mode-call-generic (nth 0 call) (nth 1 call) type indices))))
+      (cond ((eq generic :unresolved) nil)
+            (generic (jai-ts-mode-types--argument generic (nth 2 call) (nth 3 call) (nth 1 call)))
+            (t (jai-ts-mode-types--resolve type (jai-ts-mode-types--instance-caller instance)
+                                           (jai-ts-mode-types--instance-locals instance) indices call
+                                           (jai-ts-mode-types--instance-node instance))))))))
 
 (defun jai-ts-mode-types--resolve (type namespace locals indices &optional call node)
   "Resolve an explicit TYPE with INDICES subscripts, retaining module context.
@@ -242,7 +264,7 @@ NODE is the source site of the type, for imports in enclosing blocks."
         (setq type (substring type (match-end 0)) indices (1- indices)))
       (when (string-match (rx bos (* "*") (group (+ (any alnum "_"))
                                                  (* "." (+ (any alnum "_"))))
-                              (? "(" (group (+ (any alnum "_.*[](),"))) ")") eos) type)
+                              (? "(" (group (* (any alnum "_.*[](),"))) ")") eos) type)
         (let* ((args (match-string 2 type))
                (names (split-string (match-string 1 type) "\\."))
                (scope namespace) actual)
@@ -259,9 +281,10 @@ NODE is the source site of the type, for imports in enclosing blocks."
                            (jai-ts-mode-types--qualified names scope locals nil node))))
               (if args
                   (when (zerop indices)
-                    (jai-ts-mode-types--instantiate (car target) (cdr target)
-                                                    (jai-ts-mode-types--type-arguments args)
-                                                    namespace locals call node))
+                    (let ((values (jai-ts-mode-types--type-arguments args)))
+                      (when (or values (string-empty-p args))
+                        (jai-ts-mode-types--instantiate (car target) (cdr target) values
+                                                        namespace locals call node))))
                 (jai-ts-mode-types--aggregate (car target) (cdr target) indices)))))))))
 
 (defun jai-ts-mode-types--iterator (node locals)

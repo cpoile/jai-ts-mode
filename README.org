@@ -141,7 +141,11 @@ the following cases.
   =NewArray(5, V)[0]=.
 - For a struct like =Box :: struct (T: Type) { value: T; }=, the type
   =Box(V)= supplies the type of =value=. Nested type names resolve in
-  their enclosing scope.
+  their enclosing scope. Struct applications can mix type and value
+  arguments and omit defaulted parameters. For example, =Table(K, V)=
+  lets completion follow =table.entries[0].value= to =V= without evaluating
+  the hash function or load factor. Type defaults resolve in the declaring
+  module and can refer to other parameters.
 
 When several return types remain possible the mode skips member suggestions.
 

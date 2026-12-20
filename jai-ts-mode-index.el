@@ -191,18 +191,44 @@ Use an absolute local path for custom build layouts."
         (setq node prev))
       (when lines (string-join lines "\n")))))
 
+(defun jai-ts-mode-index-type-argument (node)
+  "Return the type spelling at NODE, without evaluating it as a value."
+  (while (equal (treesit-node-type node) "parenthesized_expression")
+    (setq node (seq-find (lambda (n) (not (treesit-node-check n 'extra)))
+                         (treesit-node-children node t))))
+  (when (equal (treesit-node-type node) "directive_type")
+    (setq node (jai-ts-mode-index-child node "types")))
+  (treesit-node-text node t))
+
+(defun jai-ts-mode-index--struct-default (param type)
+  "Read a direct default on PARAM of TYPE without evaluating it.
+Keep only a presence flag for values.  An equals sign in a comment or
+a callback's parameter list does not make the outer argument optional."
+  (unless (treesit-node-check param 'has-error)
+    (when-let* ((op (seq-find (lambda (n) (equal (treesit-node-type n) "="))
+                              (treesit-node-children param))))
+      (let ((value (treesit-node-next-sibling op t)))
+        (while (and value (treesit-node-check value 'extra))
+          (setq value (treesit-node-next-sibling value t)))
+        (when (and value (not (treesit-node-check value 'missing)))
+          (if (equal type "Type") (jai-ts-mode-index-type-argument value) t))))))
+
 (defun jai-ts-mode-index--parameters (proc start)
-  "Return (NAME TEXT VARIADIC TYPE OFFSET) for PROC, relative to START."
+  "Return (NAME TEXT VARIADIC TYPE OFFSET [DEFAULT]) relative to START.
+Only struct parameters need a default for type substitution."
   (when-let* ((params (jai-ts-mode-index-child proc "named_parameters")))
-    (cl-loop for param in (treesit-node-children params t)
+    (cl-loop with struct = (equal (treesit-node-type proc) "struct_declaration")
+             for param in (treesit-node-children params t)
              when (equal (treesit-node-type param) "parameter")
-             collect (let ((type (treesit-node-child-by-field-name param "type"))
-                           (id (treesit-node-child-by-field-name param "name")))
-                       (list (treesit-node-text id t)
-                             (treesit-node-text param t)
-                             (and (jai-ts-mode-index-child type "varargs_type") t)
-                             (treesit-node-text type t)
-                             (and id (- (treesit-node-start id) start)))))))
+             collect (let* ((type (treesit-node-child-by-field-name param "type"))
+                            (text (treesit-node-text type t))
+                            (id (treesit-node-child-by-field-name param "name"))
+                            (default (and struct (jai-ts-mode-index--struct-default param text))))
+                       (cl-list* (treesit-node-text id t)
+                                 (treesit-node-text param t)
+                                 (and (jai-ts-mode-index-child type "varargs_type") t)
+                                 text (and id (- (treesit-node-start id) start))
+                                 (when default (list default)))))))
 
 (defvar jai-ts-mode-index--line nil)
 (defvar jai-ts-mode-index--summary nil
