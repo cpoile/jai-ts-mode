@@ -72,7 +72,7 @@ PREVIOUS holds argument labels in call order, for positional arguments
 following named ones."
   (when (jai-ts-mode-index-hydrate entry)
     (let* ((params (jai-ts-mode-entry-parameters entry))
-           (vararg (seq-position params t (lambda (p _) (nth 2 p))))
+           (vararg (seq-position params t (lambda (p _) (jai-ts-mode-param-variadic-p p))))
            (active (cond ((null index) nil)
                          (previous
                           (let ((pairs (jai-ts-mode-call--match
@@ -84,16 +84,16 @@ following named ones."
            (result (jai-ts-mode-entry-result entry))
            (procedure (equal (jai-ts-mode-entry-kind entry) "procedure_declaration"))
            (head (concat (jai-ts-mode-entry-name entry) (if procedure " :: (" ": (")))
-           (code (concat head (mapconcat #'cadr params ", ") ")"
+           (code (concat head (mapconcat #'jai-ts-mode-param-text params ", ") ")"
                          (when result (concat " -> " result))))
            (text (jai-ts-mode-doc--fontify code procedure)))
       (if (not active) text
         ;; The active argument changes independently of the cached syntax.
         (let ((start (+ (length head)
                         (cl-loop for param in params until (eq param active)
-                                 sum (+ 2 (length (cadr param))))))
+                                 sum (+ 2 (length (jai-ts-mode-param-text param))))))
               (copy (copy-sequence text)))
-          (add-face-text-property start (+ start (length (cadr active)))
+          (add-face-text-property start (+ start (length (jai-ts-mode-param-text active)))
                                   'eldoc-highlight-function-argument nil copy)
           copy)))))
 

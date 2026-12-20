@@ -659,7 +659,7 @@ For MODE `instance', require an annotated operand and retain its bindings."
 
 (defun jai-ts-mode-types--formal (entry param view)
   "Resolve PARAM's type in ENTRY's declaration scope."
-  (jai-ts-mode-types--signature-nominal entry (or (nth 6 param) (nth 3 param)) view))
+  (jai-ts-mode-types--signature-nominal entry (jai-ts-mode-param-formal param) view))
 
 (defun jai-ts-mode-types--call-view (call locals &optional selected)
   "Find the declaration view for CALL, retaining SELECTED's promotion scope.
@@ -779,8 +779,8 @@ If different arguments rule out every overload, retain the original set."
                   ;; while comparing unconstrained $T overloads.
                   ((>= (cl-loop for (_ . pairs) in matches
                                 for param = (car (rassq value pairs))
-                                for type = (or (nth 6 param) (nth 3 param))
-                                count (and type (not (nth 2 param))
+                                for type = (jai-ts-mode-param-formal param)
+                                count (and type (not (jai-ts-mode-param-variadic-p param))
                                            (string-match-p (rx bos (* (or space "*" "\\"))
                                                                (any alnum "_")) type)))
                        2))
@@ -789,7 +789,7 @@ If different arguments rule out every overload, retain the original set."
         (let (matched conflicts)
           (pcase-dolist (`(,entry . ,pairs) matches)
             (when-let* ((param (car (rassq value pairs)))
-                        ((not (nth 2 param)))
+                        ((not (jai-ts-mode-param-variadic-p param)))
                         (formal (and view (jai-ts-mode-types--formal entry param view))))
               (pcase (jai-ts-mode-types--nominal-match actual formal)
                 ('t (setq matched t))
@@ -851,10 +851,12 @@ their declaration environment."
               (throw 'invalid nil))
             (push (cons param value) supplied)))
         (dolist (param params)
-          (let ((name (car param)) (arg (cdr (assq param supplied))) (default (nth 5 param)))
-            (when (or (not name) (assoc name bindings) (nth 2 param) (not (or arg default)))
+          (let ((name (jai-ts-mode-param-name param))
+                (arg (cdr (assq param supplied)))
+                (default (jai-ts-mode-param-default param)))
+            (when (or (not name) (assoc name bindings) (jai-ts-mode-param-variadic-p param) (not (or arg default)))
               (throw 'invalid nil))
-            (push (cons name (cond ((not (equal (nth 3 param) "Type")) :value)
+            (push (cons name (cond ((not (equal (jai-ts-mode-param-pattern param) "Type")) :value)
                                    (arg arg)
                                    (t (list entry default))))
                   bindings)))
@@ -883,8 +885,8 @@ fields but mask unbound names so they cannot resolve to unrelated globals."
            (text (jai-ts-mode-types--bindings entry (jai-ts-mode-types--type-arguments text)))
            ((or (and node (member (treesit-node-type (treesit-node-parent node))
                                   '("parameter" "polymorphic_type")))
-                (not (seq-every-p (lambda (p) (nth 5 p)) params)))
-            (mapcar (lambda (p) (cons (car p) :value)) params))
+                (not (seq-every-p #'jai-ts-mode-param-default params)))
+            (mapcar (lambda (p) (cons (jai-ts-mode-param-name p) :value)) params))
            (t (jai-ts-mode-types--bindings entry nil)))))
     (when bindings
       (make-jai-ts-mode-types--instance
@@ -1199,7 +1201,7 @@ distinct type variables are supported, never constraints or value slots."
                 (pairs (jai-ts-mode-call--match params (jai-ts-mode-call--arguments call)))
                 ((jai-ts-mode-call--viable-p params pairs locals t))
                 (view (jai-ts-mode-types--call-view call locals))
-                (formal (jai-ts-mode-types--signature-nominal entry (nth 3 param) view 'instance))
+                (formal (jai-ts-mode-types--signature-nominal entry (jai-ts-mode-param-pattern param) view 'instance))
                 (template (nth 3 formal))
                 (slot (jai-ts-mode-types--pattern-slot template name (remq param params)))
                 (actual (jai-ts-mode-types--operand value locals 'instance))
@@ -1312,7 +1314,7 @@ An unknown candidate contributes (nil), preventing a speculative fallback."
   (let* ((params (jai-ts-mode-entry-parameters entry))
          (pointer (equal (jai-ts-mode-entry-name entry) "operator *[]"))
          (returns (jai-ts-mode-entry-returns entry)))
-    (when (and (length= params 2) (jai-ts-mode-call--compatible kind (nth 3 (cadr params))))
+    (when (and (length= params 2) (jai-ts-mode-call--compatible kind (jai-ts-mode-param-pattern (cadr params))))
       (let ((formal (jai-ts-mode-types--formal entry (car params) source))
             (root (jai-ts-mode-index-module-of entry source)))
         ;; *[] can implicitly take the address of the container.

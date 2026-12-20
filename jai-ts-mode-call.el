@@ -28,16 +28,16 @@ continues consuming positional arguments until the next named argument."
       (pcase-dolist (`(,label . ,value) args)
         (when label (setq rest (memq (assoc label params) params)))
         (let ((param (car rest)))
-          (when (or (not param) (not value) (and (not (nth 2 param)) (assq param supplied)))
+          (when (or (not param) (not value) (and (not (jai-ts-mode-param-variadic-p param)) (assq param supplied)))
             (throw 'invalid :invalid))
           (push (cons param value) supplied)
-          (unless (nth 2 param) (pop rest))))
+          (unless (jai-ts-mode-param-variadic-p param) (pop rest))))
       (nreverse supplied))))
 
 (defun jai-ts-mode-call--argument (params call param)
   "Read one non-variadic PARAM at CALL."
   (let ((matches (jai-ts-mode-call--match params (jai-ts-mode-call--arguments call))))
-    (unless (or (nth 2 param) (eq matches :invalid))
+    (unless (or (jai-ts-mode-param-variadic-p param) (eq matches :invalid))
       (cdr (assq param matches)))))
 
 (defun jai-ts-mode-call--known-type (node locals)
@@ -67,10 +67,12 @@ continues consuming positional arguments until the next named argument."
   "Check matched PAIRS against PARAMS, including required slots if CHECK-ARITY."
   (and (not (eq pairs :invalid))
        (or (not check-arity)
-           (cl-loop for p in params always (or (nth 2 p) (nth 5 p) (assq p pairs))))
+           (cl-loop for p in params
+                    always (or (jai-ts-mode-param-variadic-p p)
+                               (jai-ts-mode-param-default p) (assq p pairs))))
        (cl-loop for (param . value) in pairs
                 always (jai-ts-mode-call--compatible
-                        (jai-ts-mode-call--known-type value locals) (nth 3 param)))))
+                        (jai-ts-mode-call--known-type value locals) (jai-ts-mode-param-pattern param)))))
 
 (declare-function jai-ts-mode-types-narrow "jai-ts-mode-types" (matches args locals call &optional selected))
 
@@ -116,8 +118,8 @@ Return :unresolved for a shadowing variable with no supported binding."
   (let ((case-fold-search nil)
         (variable (rx "$" (* space) (literal name) (or eos (not (any alnum "_"))))))
     (cl-loop for param in params
-             for type = (nth 3 param)
-             if (and (equal (car param) name) (string-prefix-p "$" (nth 1 param)))
+             for type = (jai-ts-mode-param-pattern param)
+             if (and (equal (jai-ts-mode-param-name param) name) (string-prefix-p "$" (jai-ts-mode-param-text param)))
              return (if (equal type "Type") (cons param :type) :unresolved)
              else if (and type (string-match-p variable type))
              return (let ((pattern (jai-ts-mode-call--type-pattern type)))
@@ -146,9 +148,9 @@ up such a variable as a global."
       (unless (string-match-p "a" wrappers consumed)
         (or (and (consp binding)
                  (not (and pointers-only
-                           (or (nth 6 (car binding))
+                           (or (jai-ts-mode-param-bound (car binding))
                                (and (integerp (cdr binding))
-                                    (string-search "[" (nth 3 (car binding)))))))
+                                    (string-search "[" (jai-ts-mode-param-pattern (car binding)))))))
                  ;; Multiple binders require unification, in either order.
                  (not (and (cdr params)
                            (jai-ts-mode-call--binding (remq (car binding) params) (car pattern))))

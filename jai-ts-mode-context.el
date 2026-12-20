@@ -41,7 +41,7 @@
 (defun jai-ts-mode-context--enum-value (entry origin &optional param)
   "Confirm an enum initializer in ENTRY's scope, optionally for PARAM.
 Resolve the qualifier independently and verify the selected enum member."
-  (when-let* ((offset (if param (nth 4 param) 0))
+  (when-let* ((offset (if param (jai-ts-mode-param-offset param) 0))
               (pair (jai-ts-mode-index--read-source
                      entry (lambda () (jai-ts-mode-context--initializer
                                        (+ (jai-ts-mode-index-position entry) offset)))))
@@ -134,12 +134,12 @@ Resolve the qualifier independently and verify the selected enum member."
                (pairs (jai-ts-mode-call--match params actuals))
                (param (unless (eq pairs :invalid)
                         (car (cl-find expr pairs :key #'cdr :test #'treesit-node-eq))))
-               (type (nth 3 param))
+               (type (jai-ts-mode-param-pattern param))
                (head (and type (car (nth 1 (jai-ts-mode-types--type-head type nil)))))
                (origin (jai-ts-mode-types--source-origin entry (cdr selected) view)))
-          (unless (and param (not (nth 2 param))) (throw 'unknown nil))
+          (unless (and param (not (jai-ts-mode-param-variadic-p param))) (throw 'unknown nil))
           (push (cond
-                 ((and (not type) (nth 5 param))
+                 ((and (not type) (jai-ts-mode-param-default param))
                   (jai-ts-mode-context--enum-value entry origin param))
                  ((or (not head) (string-prefix-p "*" type)) nil)
                  ((or (assoc head params) (jai-ts-mode-call--binding params head))

@@ -11,7 +11,7 @@
 (defun jai-ts-mode-targets--parameter (entry name)
   "Locate NAME in ENTRY's signature without retaining syntax nodes."
   (when-let* ((param (assoc name (jai-ts-mode-entry-parameters entry)))
-              (offset (nth 4 param)))
+              (offset (jai-ts-mode-param-offset param)))
     (let ((pos (+ (jai-ts-mode-index-position entry) offset)))
       (if (jai-ts-mode-entry-version entry)
           (jai-ts-mode-entry-create :name name :kind "parameter" :scope 'local

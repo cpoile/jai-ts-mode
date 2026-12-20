@@ -28,7 +28,7 @@ An unknown receiver or competing expansion prevents a unique jump."
           (let ((params (jai-ts-mode-entry-parameters entry)))
             (when (and (equal (jai-ts-mode-entry-kind entry) "procedure_declaration")
                        (not (jai-ts-mode-entry-result entry))
-                       (equal (mapcar (lambda (param) (nth 3 param)) (cdr params))
+                       (equal (mapcar #'jai-ts-mode-param-pattern (cdr params))
                               '("Code" "For_Flags" "Scope" "Scope")))
               (let* ((formal (jai-ts-mode-types--formal entry (car params) view))
                      (receiver (if (and (zerop (car actual)) (eq (car formal) 1))

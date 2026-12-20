@@ -241,6 +241,21 @@ The displayed signature always uses the original source."
       (concat (apply #'concat (nreverse wrappers))
               (if pattern (concat "$" (jai-ts-mode--identifier name)) text)))))
 
+;; Keep parameter records compact and usable with assoc.  Matching relies
+;; on object identity, and absent optional tail slots read as nil.
+(defsubst jai-ts-mode-param-name (param) (car param))
+(defsubst jai-ts-mode-param-text (param) (cadr param))
+(defsubst jai-ts-mode-param-variadic-p (param) (nth 2 param))
+(defsubst jai-ts-mode-param-pattern (param) (nth 3 param))
+(defsubst jai-ts-mode-param-offset (param) (nth 4 param))
+(defsubst jai-ts-mode-param-default (param)
+  "Return PARAM's struct type default, t for other defaults, or nil."
+  (nth 5 param))
+(defsubst jai-ts-mode-param-bound (param) (nth 6 param))
+(defsubst jai-ts-mode-param-formal (param)
+  "Use PARAM's restriction for overload comparison, preserving its pattern."
+  (or (jai-ts-mode-param-bound param) (jai-ts-mode-param-pattern param)))
+
 (defun jai-ts-mode-index--parameters (proc start)
   "Return (NAME TEXT VARIADIC TYPE OFFSET [DEFAULT BOUND]).
 OFFSET is relative to START.  Retain a procedure's named restriction
