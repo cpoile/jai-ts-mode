@@ -93,4 +93,31 @@
         (should (length= (xref-backend-references 'jai-ts-mode "run") 2))
         (should (= count 1))))))
 
+(ert-deftest jai-ts-mode-references-prefilter ()
+  (jai-ts-mode-test-project
+      '(("main.jai" . "#load \"other.jai\"; #load \"near.jai\"; Bag :: struct {}")
+        ("other.jai" . "b: *Bag;")
+        ("near.jai" . "XBag :: struct {} Bag_Element :: struct {} #import \"My_Bag\";"))
+    (let ((jai-ts-mode-reference-scope 'application)
+          (jai-ts-mode-references--negative nil)
+          (fn (symbol-function 'jai-ts-mode-references--matches)) scanned)
+      (search-forward "Bag")
+      (with-silent-modifications (put-text-property 1 2 'read-only t))
+      (cl-letf (((symbol-function 'jai-ts-mode-references--matches)
+                 (lambda (&rest args)
+                   (push (file-name-nondirectory buffer-file-name) scanned)
+                   (apply fn args))))
+        (should (length= (xref-backend-references 'jai-ts-mode "Bag") 1))
+        (should (equal (sort scanned #'string<) '("main.jai" "other.jai"))))
+      ;; A previously negative file can gain references on disk or in an
+      ;; unsaved, narrowed visiting buffer.  The cache must never hide them.
+      (write-region "a: Bag; b: Bag;" nil "near.jai" nil 'silent)
+      (should (length= (xref-backend-references 'jai-ts-mode "Bag") 3))
+      (write-region "XBag :: struct {}" nil "near.jai" nil 'silent)
+      (should (length= (xref-backend-references 'jai-ts-mode "Bag") 1))
+      (with-current-buffer (find-file-noselect "near.jai")
+        (goto-char (point-max)) (insert "\na: Bag;")
+        (narrow-to-region 1 2))
+      (should (length= (xref-backend-references 'jai-ts-mode "Bag") 2)))))
+
 (provide 'jai-ts-mode-references-test)
