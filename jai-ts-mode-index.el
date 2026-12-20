@@ -145,6 +145,11 @@ Use an absolute local path for custom build layouts."
   name kind file pos line column summary scope spec using parameters result returns doc type module display
   (members :unknown) (version jai-ts-mode-index--source-version))
 
+(defun jai-ts-mode-index-branch (entry)
+  "Return the source interval of ENTRY's conditional member scope, if any."
+  (let ((scope (jai-ts-mode-entry-scope entry)))
+    (when (eq (car-safe scope) 'conditional-member) (cdr scope))))
+
 (defvar jai-ts-mode-index--files (make-hash-table :test #'equal))
 (defvar jai-ts-mode-index--edges (make-hash-table :test #'equal))
 
@@ -372,7 +377,10 @@ VALUE is the matching initializer, or :unknown outside a source scan."
 (cl-defun jai-ts-mode-index--entry (node id file scope &optional spec using (value :unknown) light)
   (let* ((target (or id node))
          (entry (jai-ts-mode-entry-create
-                 :name (and id (treesit-node-text id t))
+                 :name (and id (if (or (memq scope '(member enum-member))
+                                        (eq (car-safe scope) 'conditional-member))
+                                   (jai-ts-mode--identifier id)
+                                 (treesit-node-text id t)))
                  :kind (if spec "import" (jai-ts-mode-index--intern-kind (treesit-node-type node)))
                  :file file :pos (treesit-node-start target)
                  :line (when light :unknown)

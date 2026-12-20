@@ -158,6 +158,9 @@ the following cases.
   use the members of =Table=. If the procedure returns =T=, the caller
   keeps its concrete specialization. Interface and list restrictions
   do not provide a single concrete set of members inside the procedure.
+- Completion includes members declared in either branch of a struct or
+  enum =#if=. When multiple declarations match, =M-.= can offer both.
+  The resolver skips further member suggestions when the type is ambiguous.
 - When all parameters have defaults, a variable declared as =h: Holder=
   uses those defaults. In a procedure signature, =h: Holder= accepts any
   specialization, so only fields with known types can be followed further.

@@ -76,12 +76,7 @@
 (defun jai-ts-mode-targets-member-declaration-p (node)
   "Whether NODE declares an aggregate member, including a promoted field."
   (and node (jai-ts-mode-declaration-name-p node)
-       (let* ((parent (treesit-node-parent (treesit-node-parent node)))
-              (block (if (equal (treesit-node-type parent) "using_statement")
-                         (treesit-node-parent parent) parent)))
-         (and (equal (treesit-node-type block) "block")
-              (member (treesit-node-type (treesit-node-parent block))
-                      '("struct_declaration" "struct_type" "enum_declaration" "enum_type"))))))
+       (jai-ts-mode--member-owner (treesit-node-parent node))))
 
 (defun jai-ts-mode-targets (name node &optional shared)
   "Return source declarations of NAME at NODE for jumps and references.

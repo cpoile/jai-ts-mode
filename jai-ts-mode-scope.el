@@ -6,6 +6,35 @@
 (require 'seq)
 (require 'treesit)
 
+(defun jai-ts-mode--member-owner (decl)
+  "Return the aggregate owning DECL, crossing only static branches and using."
+  (let ((p (treesit-node-parent decl)))
+    (when (equal (treesit-node-type p) "using_statement")
+      (setq p (treesit-node-parent p)))
+    (when (equal (treesit-node-type p) "block")
+      (setq p (treesit-node-parent p)))
+    (while (member (treesit-node-type p)
+                   '("static_if_statement" "static_if_case_statement" "switch_case"))
+      (setq p (treesit-node-parent p))
+      (when (equal (treesit-node-type p) "block")
+        (setq p (treesit-node-parent p))))
+    (when (member (treesit-node-type p)
+                  '("struct_declaration" "struct_type" "enum_declaration" "enum_type"))
+      p)))
+
+(defun jai-ts-mode--identifier (node)
+  "Read an identifier, removing escapes in member spellings."
+  (let ((text (treesit-node-text node t)))
+    (if (and text (string-search "\\" text)
+             (or (equal (treesit-node-field-name node) "member")
+                 (and (equal (treesit-node-field-name node) "name")
+                      (equal (treesit-node-type (treesit-node-parent node)) "field_initializer")
+                      (equal (treesit-node-type (treesit-node-parent (treesit-node-parent node)))
+                             "struct_literal"))
+                 (jai-ts-mode--member-owner (treesit-node-parent node))))
+        (string-replace "\\" "" text)
+      text)))
+
 (defun jai-ts-mode-declaration-name-p (node)
   "Return non-nil when NODE introduces a name in Jai."
   (when (equal (treesit-node-type node) "identifier")
@@ -18,10 +47,8 @@
         ((or "iterator_binding" "polymorphic_type") t)
         ("expression_statement"
          ;; Bare enum members parse as statements in the enum's block.
-         (let ((block (treesit-node-parent parent)))
-           (and (equal (treesit-node-type block) "block")
-                (member (treesit-node-type (treesit-node-parent block))
-                        '("enum_declaration" "enum_type")))))))))
+         (member (treesit-node-type (jai-ts-mode--member-owner parent))
+                 '("enum_declaration" "enum_type")))))))
 
 (defun jai-ts-mode--procedure (node)
   "Return the nearest enclosing procedure boundary for NODE."
@@ -71,9 +98,7 @@ When ROOT is non-nil, use it to avoid parent walks on direct body locals."
                     (equal (treesit-node-type parent) "using_statement"))
            (setq parent (treesit-node-parent parent)))
          (when (and owner (equal (treesit-node-type parent) "block")
-                    (not (member (treesit-node-type (treesit-node-parent parent))
-                                 '("struct_declaration" "enum_declaration"
-                                   "struct_type" "enum_type"))))
+                    (not (jai-ts-mode--member-owner decl)))
            (setq scope parent)
            ;; A variable initializer can refer to the outer binding.
            (if (equal kind "variable_declaration")

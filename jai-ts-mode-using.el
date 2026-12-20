@@ -85,6 +85,9 @@ An empty ENTRIES list masks a global when promotions are ambiguous."
                  (puthash name
                           (if (or (gethash name table)
                                   (and (cdr entries)
+                                       ;; A single using receiver may declare
+                                       ;; alternatives in different #if branches.
+                                       (not (seq-some #'jai-ts-mode-index-branch entries))
                                        (not (seq-every-p
                                              (lambda (e) (equal (jai-ts-mode-entry-kind e)
                                                                 "procedure_declaration"))

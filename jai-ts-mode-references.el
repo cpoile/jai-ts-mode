@@ -48,18 +48,19 @@ files reported by project.el.  Nil delegates non-local searches."
           (push (expand-file-name path (project-root project)) files))))
     (sort (delete-dups files) #'string<)))
 
-(defun jai-ts-mode-references--matches (name targets)
+(defun jai-ts-mode-references--matches (name targets &optional pattern)
   "Check complete identifier tokens against TARGETS, skipping shadowing locals."
   (let ((case-fold-search nil)
         (jai-ts-mode-using--sources (make-hash-table :test #'eql))
         (jai-ts-mode-types--memo (make-hash-table :test #'equal))
         results)
     (goto-char (point-min))
-    (while (search-forward name nil t)
-      (let* ((pos (- (point) (length name)))
+    (while (if pattern (re-search-forward pattern nil t) (search-forward name nil t))
+      (let* ((pos (match-beginning 0))
              (node (treesit-node-at pos 'jai)))
         (when (and (equal (treesit-node-type node) "identifier")
                    (= pos (treesit-node-start node)) (= (point) (treesit-node-end node))
+                   (or (not pattern) (equal name (jai-ts-mode--identifier node)))
                    (not (jai-ts-mode-declaration-name-p node))
                    (save-excursion
                      (seq-intersection targets (jai-ts-mode-references--targets name node) #'equal)))
@@ -67,10 +68,10 @@ files reported by project.el.  Nil delegates non-local searches."
                  (buffer-substring-no-properties (line-beginning-position) (line-end-position))
                  (xref-make-file-location buffer-file-name (line-number-at-pos pos)
                                           (- pos (line-beginning-position)))
-                 (length name)) results))))
+                 (- (point) pos)) results))))
     (nreverse results)))
 
-(defun jai-ts-mode-references--scan (file name targets graph shared)
+(defun jai-ts-mode-references--scan (file name targets graph shared &optional escaped)
   "Check FILE without running file-local variables, hooks or a language server."
   (let* ((sdk jai-ts-mode-jai-directory) (roots jai-ts-mode-module-path)
          (entry (and jai-ts-mode-entry-file (expand-file-name jai-ts-mode-entry-file)))
@@ -85,8 +86,9 @@ files reported by project.el.  Nil delegates non-local searches."
                         (buffer-substring-no-properties (point-min) (point-max)))))
           (insert-file-contents file))
         (goto-char (point-min))
-        (let ((case-fold-search nil))
-          (when (search-forward name nil t)
+        (let ((case-fold-search nil)
+              (pattern (and escaped (save-excursion (search-forward "\\" nil t)) escaped)))
+          (when (if pattern (re-search-forward pattern nil t) (search-forward name nil t))
             (treesit-parser-create 'jai)
             (let ((buffer-file-name file)
                   (default-directory (file-name-directory file))
@@ -96,7 +98,7 @@ files reported by project.el.  Nil delegates non-local searches."
                   (jai-ts-mode-references--shared shared)
                   (jai-ts-mode-cache--transient t)
                   (jai-ts-mode-index-typing t))
-              (jai-ts-mode-references--matches name targets))))))))
+              (jai-ts-mode-references--matches name targets pattern))))))))
 
 (defun jai-ts-mode-references--unique (groups)
   "Merge reference GROUPS, reporting one hit per physical source location.
@@ -119,7 +121,7 @@ Scan each spelling first, as relative imports can resolve differently."
   (when (and jai-ts-mode-reference-scope buffer-file-name
              (not (file-remote-p buffer-file-name))
              (equal (treesit-node-type node) "identifier")
-             (equal name (treesit-node-text node t)))
+             (equal name (jai-ts-mode--identifier node)))
     (jai-ts-mode-index-with-gc
      (save-match-data
        (save-excursion
@@ -132,6 +134,13 @@ Scan each spelling first, as relative imports can resolve differently."
              (let* ((graph (jai-ts-mode-index--application))
                     (project (and (eq jai-ts-mode-reference-scope 'project) (project-current nil)))
                     (members (make-hash-table :test #'equal))
+                    ;; Keep the literal fast path for ordinary names and
+                    ;; for files without identifier escapes.
+                    (escaped (when (or (equal (treesit-node-field-name node) "member")
+                                       (jai-ts-mode-targets-label-p node)
+                                       (jai-ts-mode--member-owner (treesit-node-parent node)))
+                               (mapconcat (lambda (c) (regexp-quote (char-to-string c)))
+                                          name (rx (? "\\")))))
                     (jai-ts-mode-index--graph graph)
                     shared hits)
                (pcase-dolist (`(,file . ,entries) graph)
@@ -146,7 +155,7 @@ Scan each spelling first, as relative imports can resolve differently."
                        (setq shared (jai-ts-mode-index--overlay
                                      (jai-ts-mode-index--dependencies nil) nil))))
                    (push (jai-ts-mode-references--scan file name targets (and kind graph)
-                                                       (and (eq kind 'shared) shared))
+                                                       (and (eq kind 'shared) shared) escaped)
                          hits)))
                (let ((results (jai-ts-mode-references--unique (nreverse hits))))
                  ;; Without a project the graph cannot find external importers.

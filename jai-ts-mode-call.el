@@ -61,7 +61,12 @@ continues consuming positional arguments until the next named argument."
 (defun jai-ts-mode-call-filter (entries call locals)
   "Verify all ENTRIES before narrowing overloads with known arguments."
   (when (jai-ts-mode-index-hydrate-entries entries t)
-    (if (or (not (cdr entries)) (not (equal (treesit-node-type call) "call_expression"))) entries
+    (if (or (not (cdr entries)) (not (equal (treesit-node-type call) "call_expression"))
+            ;; One #if branch may provide an alias to a callback instead
+            ;; of a procedure. Its unknown signature cannot exclude it.
+            (seq-some (lambda (e) (and (jai-ts-mode-index-branch e)
+                                       (not (equal (jai-ts-mode-entry-kind e) "procedure_declaration"))))
+                      entries)) entries
       (let ((args (jai-ts-mode-call--arguments call)))
         (or (seq-filter
              (lambda (entry)

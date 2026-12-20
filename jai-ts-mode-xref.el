@@ -96,7 +96,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
   (when-let* ((node (jai-ts-mode-xref--node)))
     (or (cadr (jai-ts-mode-source-directive node))
         (and (equal (treesit-node-type node) "identifier")
-             (treesit-node-text node t)))))
+             (jai-ts-mode--identifier node)))))
 
 (defun jai-ts-mode-xref-local-p (identifier)
   "Return non-nil when IDENTIFIER at point resolves to a lexical binding."

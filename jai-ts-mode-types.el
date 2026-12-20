@@ -4,6 +4,29 @@
 
 (require 'jai-ts-mode-call)
 
+(defun jai-ts-mode-types--member-nodes (block)
+  "Collect possible members of BLOCK in source order without evaluating #if.
+Never enter methods, nested aggregates or expressions in conditions."
+  (let ((pending (treesit-node-children block t)) result)
+    (while pending
+      (let ((node (pop pending)))
+        (pcase (treesit-node-type node)
+          ("static_if_statement"
+           (dolist (field '("alternative" "consequence"))
+             (when-let* ((branch (treesit-node-child-by-field-name node field)))
+               (if (equal (treesit-node-type branch) "block")
+                   (setq pending (nconc (treesit-node-children branch t) pending))
+                 (push branch pending)))))
+          ("static_if_case_statement"
+           (setq pending (nconc (seq-filter (lambda (n) (equal (treesit-node-type n) "switch_case"))
+                                            (treesit-node-children node t)) pending)))
+          ("switch_case" (setq pending (nconc (treesit-node-children node t) pending)))
+          ("block"
+           (when (equal (treesit-node-type (treesit-node-parent node)) "switch_case")
+             (setq pending (nconc (treesit-node-children node t) pending))))
+          (_ (push node result)))))
+    (nreverse result)))
+
 (defun jai-ts-mode-types--read-members (entry)
   "Read direct members, including the constants declared as struct parameters."
   (save-restriction
@@ -15,15 +38,21 @@
                       'enum-member 'member))
            fields)
       (when (and block (= (treesit-node-start id) (jai-ts-mode-index-position entry))
-                 (equal (treesit-node-text id t) (jai-ts-mode-entry-name entry))
+                 (equal (jai-ts-mode--identifier id) (jai-ts-mode-entry-name entry))
                  (equal (treesit-node-type decl) (jai-ts-mode-entry-kind entry)))
         ;; Read the parameter list on the same visit as the fields, including
         ;; when a bare struct name may imply a default specialization.
         (when (eq (jai-ts-mode-entry-line entry) :unknown)
           (jai-ts-mode-index--populate-entry entry decl id))
-        (dolist (field (treesit-node-children block t))
-          (let ((filter (and (equal (treesit-node-type field) "using_statement")
-                             (jai-ts-mode-index-using field))))
+        (dolist (field (jai-ts-mode-types--member-nodes block))
+          (let* ((parent (treesit-node-parent field))
+                 (scope (if (and (eq scope 'member) (not (treesit-node-eq parent block)))
+                            (let ((branch (if (equal (treesit-node-type parent) "static_if_statement")
+                                              field parent)))
+                              (list 'conditional-member (treesit-node-start branch) (treesit-node-end branch)))
+                          scope))
+                 (filter (and (equal (treesit-node-type field) "using_statement")
+                              (jai-ts-mode-index-using field))))
             (when filter (setq field (or (jai-ts-mode-index-child field "variable_declaration") field)))
             (dolist (name (treesit-node-children field t))
               (when (jai-ts-mode-declaration-name-p name)
@@ -49,9 +78,10 @@
       (when (jai-ts-mode-index--entry-current-p entry)
         (jai-ts-mode-entry-members entry)))))
 
-(defun jai-ts-mode-local-overloads (scope name)
-  "Collect direct declarations of NAME in SCOPE, including overloads."
-  (cl-loop for decl in (treesit-node-children scope t)
+(defun jai-ts-mode-local-overloads (scope name &optional aggregate)
+  "Collect declarations of NAME in SCOPE, including AGGREGATE alternatives."
+  (cl-loop for decl in (if aggregate (jai-ts-mode-types--member-nodes scope)
+                         (treesit-node-children scope t))
            for id = (treesit-node-child-by-field-name decl "name")
            when (equal name (treesit-node-text id t))
            collect (jai-ts-mode-index--entry decl id buffer-file-name 'local)))
@@ -119,7 +149,8 @@ Arguments are interpreted in the caller's scope, including outer bindings."
   (when (or (eq (jai-ts-mode-entry-scope entry) 'local)
             ;; Fields of local aggregates, like their owner, have no
             ;; source-index version.  Never read another file's position.
-            (and (eq (jai-ts-mode-entry-scope entry) 'member)
+            (and (or (eq (jai-ts-mode-entry-scope entry) 'member)
+                     (jai-ts-mode-index-branch entry))
                  (not (jai-ts-mode-entry-version entry))
                  (equal (jai-ts-mode-entry-file entry) buffer-file-name)))
     (treesit-node-at (jai-ts-mode-entry-pos entry) 'jai)))
@@ -163,7 +194,6 @@ Arguments are interpreted in the caller's scope, including outer bindings."
                                            indices nil (jai-ts-mode-types--local-node entry)))
               ((zerop indices)
                (let* ((direct (jai-ts-mode-types--members entry))
-                      (names (mapcar #'jai-ts-mode-entry-name direct))
                       (using (seq-some #'jai-ts-mode-entry-using direct))
                       (scope (and using (jai-ts-mode-types--nested-scope (cons direct origin))))
                       ;; Sibling promotions share one lexical environment.
@@ -173,7 +203,15 @@ Arguments are interpreted in the caller's scope, including outer bindings."
                    (when-let* ((filter (jai-ts-mode-entry-using field))
                                (base (jai-ts-mode-types--resolve (jai-ts-mode-entry-type field)
                                                                  (or scope origin) locals 0 nil site)))
-                     (let ((context (or (jai-ts-mode-types--nested-scope base) (cdr base))))
+                     ;; A direct member takes precedence only where it is
+                     ;; guaranteed to exist alongside the using declaration.
+                     (let ((context (or (jai-ts-mode-types--nested-scope base) (cdr base)))
+                           (names (cl-loop for e in direct
+                                           for branch = (jai-ts-mode-index-branch e)
+                                           when (or (not branch)
+                                                    (< (car branch) (jai-ts-mode-entry-pos field)
+                                                       (cadr branch)))
+                                           collect (jai-ts-mode-entry-name e))))
                        (dolist (child (car base))
                          (let ((name (jai-ts-mode-entry-name child)))
                            (when (and (not (member name names)) (jai-ts-mode-index--allowed filter name))
@@ -524,7 +562,7 @@ Bound the number of distinct branches even if every overload differs."
       ;; Check intervening blocks only after a parameter actually matched.
       (or (cl-loop for struct in (nreverse inner)
                    for block = (jai-ts-mode-index-child struct "block")
-                   when block thereis (jai-ts-mode-local-overloads block name))
+                   when block thereis (jai-ts-mode-local-overloads block name t))
           (list (jai-ts-mode-index--entry (treesit-node-parent id) id buffer-file-name 'member))))))
 
 (defun jai-ts-mode-types--select (name node locals &optional shared)
@@ -554,7 +592,7 @@ Check locals, promotions and enclosing parameters before SHARED or the index."
                (jai-ts-mode-types--select (treesit-node-text expr t) expr locals)
              (when (equal (treesit-node-type expr) "member_expression")
                (let* ((obj (recur (field expr "object") 0))
-                      (name (treesit-node-text (field expr "member") t))
+                      (name (jai-ts-mode--identifier (field expr "member")))
                       (entries (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) (car obj)))
                       (type (and (car entries) (jai-ts-mode-entry-type (car entries))))
                       (mode (and type (string-search "." type) 'siblings)))
@@ -584,8 +622,10 @@ Check locals, promotions and enclosing parameters before SHARED or the index."
                                  for result = (nth (or slot 0) (jai-ts-mode-entry-returns e))
                                  for generic = (jai-ts-mode-call-generic e node result indices)
                                  ;; A void overload cannot provide a receiver.
+                                 ;; A callback alias has an unknown return and
+                                 ;; must prevent inference from one branch.
                                  when (or (jai-ts-mode-entry-result e)
-                                          (equal (jai-ts-mode-entry-kind e) "struct_declaration"))
+                                          (not (equal (jai-ts-mode-entry-kind e) "procedure_declaration")))
                                  collect (cond
                                           ((equal (jai-ts-mode-entry-kind e) "struct_declaration")
                                            (jai-ts-mode-types--resolve (treesit-node-text node t)
