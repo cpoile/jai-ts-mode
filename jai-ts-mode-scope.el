@@ -40,19 +40,46 @@
                   '("struct_declaration" "struct_type" "enum_declaration" "enum_type"))
       p)))
 
+(defconst jai-ts-mode--identifier-gap
+  (rx "\\" (* (any " \t\n\r\v\f")))
+  "Alignment inside a Jai identifier, as accepted by the grammar.")
+
 (defun jai-ts-mode--identifier (node)
-  "Read an identifier, removing escapes in member spellings."
+  "Return NODE's lookup name, preserving the original spelling in source."
   (let ((text (treesit-node-text node t)))
-    (if (and text (string-search "\\" text)
-             (or (equal (treesit-node-field-name node) "member")
-                 (jai-ts-mode--overlay-anchor-p node)
-                 (and (equal (treesit-node-field-name node) "name")
-                      (equal (treesit-node-type (treesit-node-parent node)) "field_initializer")
-                      (equal (treesit-node-type (treesit-node-parent (treesit-node-parent node)))
-                             "struct_literal"))
-                 (jai-ts-mode--member-owner (treesit-node-parent node))))
-        (string-replace "\\" "" text)
+    (if (and text (string-search "\\" text))
+        (replace-regexp-in-string jai-ts-mode--identifier-gap "" text t t)
       text)))
+
+(defun jai-ts-mode--identifier-pattern (name)
+  "Find candidate spellings of NAME. Check the parsed identifier for equality."
+  (let ((gap (concat "\\(?:" jai-ts-mode--identifier-gap "\\)?")))
+    ;; Repeating the optional gap thousands of times exceeds Emacs's
+    ;; compiled regexp limit. Use a bounded pattern for generated names.
+    (if (length> name 256)
+        (concat (regexp-quote (substring name 0 1))
+                "\\(?:" gap (rx (or (any "a-zA-Z0-9_") (not ascii))) "\\)*")
+      (mapconcat (lambda (c) (regexp-quote (char-to-string c))) name gap))))
+
+(defun jai-ts-mode--source-line (end)
+  "Show the source line at point, including a continued identifier up to END.
+Flatten newlines one-for-one so xref can highlight the original span."
+  (let ((start (line-beginning-position)) (eol (line-end-position)))
+    (if (<= end eol) (buffer-substring-no-properties start eol)
+      (save-excursion
+        (goto-char end)
+        (subst-char-in-string ?\n ?\s (buffer-substring-no-properties start (line-end-position)))))))
+
+(defun jai-ts-mode--identifiers-named (root name)
+  "Collect identifier nodes in ROOT whose lookup name is NAME."
+  (if (save-excursion
+        (goto-char (treesit-node-start root))
+        (search-forward "\\" (treesit-node-end root) t))
+      (let ((case-fold-search nil)
+            (pattern (concat "\\`" (jai-ts-mode--identifier-pattern name) "\\'")))
+        (seq-filter (lambda (id) (equal name (jai-ts-mode--identifier id)))
+                    (treesit-query-capture root `(((identifier) @id (:match ,pattern @id))) nil nil t)))
+    (treesit-query-capture root `(((identifier) @id (:equal @id ,name))) nil nil t)))
 
 (defun jai-ts-mode-declaration-name-p (node)
   "Return non-nil when NODE introduces a name in Jai."
@@ -109,7 +136,7 @@ When ROOT is non-nil, use it to avoid parent walks on direct body locals."
     (let* ((decl (treesit-node-parent id))
            (parent (treesit-node-parent decl))
            (kind (treesit-node-type decl))
-           (name (treesit-node-text id t))
+           (name (jai-ts-mode--identifier id))
            (owner (if (and root parent
                            (equal (treesit-node-type parent) "block")
                            (treesit-node-eq (treesit-node-parent parent) root))
@@ -178,7 +205,7 @@ When ROOT is non-nil, use it to avoid parent walks on direct body locals."
       (if (eq (car capture) 'loop)
           (push (cdr capture) loops)
         (when-let* ((id (cdr capture))
-                    ((or (not name) (equal name (treesit-node-text id t))))
+                    ((or (not name) (equal name (jai-ts-mode--identifier id))))
                     (binding (jai-ts-mode--binding id t root)))
           (push binding bindings))))
     (when (member name '(nil "it" "it_index"))
@@ -250,21 +277,20 @@ Inner scopes take precedence.  Implicit iterators mask outer variables."
                (setq locals nil)
                (dolist (param (treesit-query-capture child '((parameter name: (identifier) @id)) nil nil t))
                  (when (treesit-node-eq child (treesit-parent-until param "\\`procedure\\'"))
-                   (push (cons (treesit-node-text param t) param) locals))))
+                   (push (cons (jai-ts-mode--identifier param) param) locals))))
               ((or "variable_declaration" "const_declaration")
                (when-let* ((id (treesit-node-child-by-field-name child "name")))
-                 (push (cons (treesit-node-text id t) id) locals))))))
+                 (push (cons (jai-ts-mode--identifier id) id) locals))))))
         locals))))
 
 (defun jai-ts-mode-local-occurrences (node)
   "Return (DECLARATION . USES) for a lexical name at NODE, or nil."
   (when-let* (((equal (treesit-node-type node) "identifier"))
               (root (jai-ts-mode--binding-root node))
-              (name (treesit-node-text node t))
+              (name (jai-ts-mode--identifier node))
               (bindings (jai-ts-mode--bindings root name)))
     (let ((groups (make-hash-table :test #'eql)) target)
-      (dolist (id (treesit-query-capture
-                   root `(((identifier) @id (:equal @id ,name))) nil nil t))
+      (dolist (id (jai-ts-mode--identifiers-named root name))
         (let* ((pos (treesit-node-start id))
                (owner (jai-ts-mode--runtime-owner id))
                (declaration (jai-ts-mode-declaration-name-p id))

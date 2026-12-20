@@ -61,13 +61,13 @@ Use delimiter state even when an unfinished call parses as an ERROR."
               (setq index (1+ index) named nil))
              ((and (equal (treesit-node-type child) "field_initializer")
                    (<= (treesit-node-start child) pos))
-              (setq named (treesit-node-text (treesit-node-child-by-field-name child "name") t)))))
+              (setq named (jai-ts-mode--identifier (treesit-node-child-by-field-name child "name"))))))
           (when (equal (treesit-node-type callee) "identifier")
             (list callee index named)))))))
 
 (defun jai-ts-mode-eldoc--entries (callee)
   "Collect overloads in the nearest binding scope of CALLEE."
-  (let* ((name (treesit-node-text callee t))
+  (let* ((name (jai-ts-mode--identifier callee))
          (locals (jai-ts-mode-visible-locals callee (treesit-node-start callee)))
          (binding (unless (equal (treesit-node-field-name callee) "member") (assoc name locals)))
          (local (cdr binding))

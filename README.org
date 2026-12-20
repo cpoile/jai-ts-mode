@@ -78,6 +78,10 @@ needed for parsing or navigation.
   find external importers.
 - =M-,= (=xref-go-back=) returns to the previous location.
 
+Navigation treats alignment inside identifiers as optional. For example,
+=file\ _indices= and =file_indices= refer to the same name. The results
+preserve each spelling and its source position.
+
 By default, =jai-ts-mode-reference-prefilter= is =auto=. When at least
 128 unchecked files are on disk, the mode can use ripgrep (=rg=) to skip
 files that lack the identifier. It passes only the files selected by the

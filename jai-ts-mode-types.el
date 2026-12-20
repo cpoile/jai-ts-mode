@@ -116,7 +116,7 @@ Never enter methods, nested aggregates or expressions in conditions."
   (cl-loop for decl in (if aggregate (jai-ts-mode-types--member-nodes scope)
                          (treesit-node-children scope t))
            for id = (treesit-node-child-by-field-name decl "name")
-           when (equal name (treesit-node-text id t))
+           when (equal name (jai-ts-mode--identifier id))
            collect (jai-ts-mode-index--entry decl id buffer-file-name 'local)))
 
 (defvar jai-ts-mode-types--views nil
@@ -365,7 +365,7 @@ formal is left unknown since its arguments could impose extra constraints."
   (when (and type (< (or depth 0) 12))
     (let* ((text (string-trim type))
            (open (and actual (string-suffix-p ")" text) (string-search "(" text)))
-           (head (replace-regexp-in-string (rx (+ space)) "" (substring text 0 open))))
+           (head (jai-ts-mode-types--head-name text open)))
       (when-let* (((not (and open (jai-ts-mode-types--qualified-parts text))))
                   ((string-match (rx bos (group (* "*")) (group (+ (any alnum "_"))
                                                         (* "." (+ (any alnum "_")))) eos) head))
@@ -405,7 +405,7 @@ formal is left unknown since its arguments could impose extra constraints."
 (defun jai-ts-mode-types--operand-declaration (node locals)
   "Resolve a unique annotated value in its own lexical or aggregate scope."
   (let* ((member (equal (treesit-node-type node) "member_expression"))
-         (name (unless member (treesit-node-text node t)))
+         (name (unless member (jai-ts-mode--identifier node)))
          (selected
           (cond
            ((and name (assoc name locals)) (list (jai-ts-mode-types--lookup name nil locals node)))
@@ -480,12 +480,12 @@ formal is left unknown since its arguments could impose extra constraints."
     (if (equal (treesit-node-type fn) "member_expression")
         (when-let* ((obj (treesit-node-child-by-field-name fn "object"))
                     ((equal (treesit-node-type obj) "identifier"))
-                    (entries (jai-ts-mode-types--lookup (treesit-node-text obj t) nil locals obj))
+                    (entries (jai-ts-mode-types--lookup (jai-ts-mode--identifier obj) nil locals obj))
                     ((length= entries 1))
                     (root (jai-ts-mode-index-target (car entries))))
           (jai-ts-mode-types--view (cons 'module root)))
       (let ((imports (jai-ts-mode-index-local-imports call)))
-        (if (and imports (gethash (treesit-node-text fn t) imports)) imports
+        (if (and imports (gethash (jai-ts-mode--identifier fn) imports)) imports
           (jai-ts-mode-types--view nil))))))
 
 (defun jai-ts-mode-types--initializer-nominal (id)
@@ -498,7 +498,7 @@ formal is left unknown since its arguments could impose extra constraints."
               ((equal (treesit-node-type fn) "identifier")))
     (let* ((jai-ts-mode-types--resolving-operand t)
            (locals (jai-ts-mode-visible-locals fn (treesit-node-start fn)))
-           (entries (car (jai-ts-mode-types--select (treesit-node-text fn t) fn locals)))
+           (entries (car (jai-ts-mode-types--select (jai-ts-mode--identifier fn) fn locals)))
            (view (jai-ts-mode-types--call-view call locals))
            (types (delete-dups
                    (cl-loop for e in (jai-ts-mode-call-filter entries call locals t)
@@ -677,7 +677,7 @@ Return the first application and following (NAME . ARGUMENT-TEXT) pairs."
                     part (treesit-node-child part 0 t)))
             (if (equal (treesit-node-type part) "member_type")
                 (progn
-                  (push (cons (treesit-node-text (treesit-node-child-by-field-name part "member") t)
+                  (push (cons (jai-ts-mode--identifier (treesit-node-child-by-field-name part "member"))
                               args) tail)
                   (setq part (treesit-node-child part 0 t)))
               (setq part nil))))
@@ -764,11 +764,15 @@ NODE is the source site of the type, for imports in enclosing blocks."
                                         namespace locals call (unless (and tail (null args)) node))))))
             base)))))))
 
+(defun jai-ts-mode-types--head-name (type open)
+  "Remove alignment from TYPE's head, preserving any arguments after OPEN."
+  (replace-regexp-in-string (rx (+ (or space "\\"))) "" (substring type 0 open)))
+
 (defun jai-ts-mode-types--resolve-head (type namespace locals indices call node)
   "Resolve TYPE up to and including its first application."
   (let* ((open (and (string-suffix-p ")" type) (string-search "(" type)))
          (args (when open (substring type (1+ open) -1))))
-    (setq type (replace-regexp-in-string "[ \t\r\n]" "" (substring type 0 open)))
+    (setq type (jai-ts-mode-types--head-name type open))
     (when (string-match (rx bos (* "*") (group (+ (any alnum "_"))
                                                (* "." (+ (any alnum "_")))) eos) type)
       (let* ((names (split-string (match-string 1 type) "\\."))
@@ -794,7 +798,7 @@ NODE is the source site of the type, for imports in enclosing blocks."
 (defun jai-ts-mode-types--iterator (node locals)
   "Return the sequence of a named or implicit element binding at NODE."
   (when (equal (treesit-node-type node) "identifier")
-    (let* ((name (treesit-node-text node t))
+    (let* ((name (jai-ts-mode--identifier node))
            (binding (assoc name locals))
            (decl (and (cdr binding) (treesit-node-parent (cdr binding))))
            (loop
@@ -839,7 +843,7 @@ Bound the number of distinct branches even if every overload differs."
       (when-let* ((params (jai-ts-mode-index-child owner "named_parameters")))
         (setq id (cl-loop for param in (treesit-node-children params t)
                           for candidate = (treesit-node-child-by-field-name param "name")
-                          when (equal name (treesit-node-text candidate t)) return candidate)))
+                          when (equal name (jai-ts-mode--identifier candidate)) return candidate)))
       (unless id (push owner inner)))
     (when id
       ;; Check intervening blocks only after a parameter actually matched.
@@ -939,7 +943,7 @@ Never use the assignment operator or guess from a unique operator name."
          (field (expr key) (treesit-node-child-by-field-name expr key))
          (select (expr)
            (if (equal (treesit-node-type expr) "identifier")
-               (jai-ts-mode-types--select (treesit-node-text expr t) expr locals)
+               (jai-ts-mode-types--select (jai-ts-mode--identifier expr) expr locals)
              (when (equal (treesit-node-type expr) "member_expression")
                (jai-ts-mode-types--select-member expr (recur (field expr "object") 0))))))
       (pcase (treesit-node-type node)

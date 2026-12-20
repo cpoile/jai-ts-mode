@@ -27,7 +27,7 @@
          (id (if (equal (treesit-node-type head) "member_type")
                  (treesit-node-child-by-field-name head "member")
                head))
-         (name (treesit-node-text id t))
+         (name (jai-ts-mode--identifier id))
          (entries (if (eq id head)
                       (jai-ts-mode-types--lookup name nil locals id)
                     (jai-ts-mode-types-lookup name id))))
@@ -52,12 +52,12 @@
               (fn (treesit-node-child-by-field-name call "function"))
               (entries
                (pcase (treesit-node-type fn)
-                 ("identifier" (car (jai-ts-mode-types--select (treesit-node-text fn t) fn locals)))
+                 ("identifier" (car (jai-ts-mode-types--select (jai-ts-mode--identifier fn) fn locals)))
                  ((guard (equal (treesit-node-type call) "parameterized_type"))
                   (jai-ts-mode-targets--struct call locals))
                  ("member_expression"
                   (when-let* ((id (treesit-node-child-by-field-name fn "member")))
-                    (jai-ts-mode-types-lookup (treesit-node-text id t) id))))))
+                    (jai-ts-mode-types-lookup (jai-ts-mode--identifier id) id))))))
          (cl-loop for e in (jai-ts-mode-index-hydrate-entries
                             (jai-ts-mode-call-filter entries call locals t))
                   for param = (jai-ts-mode-targets--parameter e name)

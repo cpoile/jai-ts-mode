@@ -13,7 +13,7 @@
                until (equal (treesit-node-type arg) ",,")
                when (and (treesit-node-check arg 'named) (not (treesit-node-check arg 'extra)))
                collect (if (equal (treesit-node-type arg) "field_initializer")
-                           (cons (treesit-node-text (treesit-node-child-by-field-name arg "name") t)
+                           (cons (jai-ts-mode--identifier (treesit-node-child-by-field-name arg "name"))
                                  (treesit-node-child-by-field-name arg "value"))
                          (cons nil arg))))))
 
@@ -46,7 +46,7 @@ continues consuming positional arguments until the next named argument."
     ((or "cast_expression" "struct_literal")
      (treesit-node-text (treesit-node-child-by-field-name node "type") t))
     ("identifier"
-     (when-let* ((id (cdr (assoc (treesit-node-text node t) locals))))
+     (when-let* ((id (cdr (assoc (jai-ts-mode--identifier node) locals))))
        (treesit-node-text (treesit-node-child-by-field-name (treesit-node-parent id) "type") t)))))
 
 (defun jai-ts-mode-call--compatible (actual expected)

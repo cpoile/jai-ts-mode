@@ -118,11 +118,14 @@ Let the ordinary resolver handle reexports and other uncertain cases."
                    (not (jai-ts-mode-declaration-name-p node))
                    (save-excursion
                      (seq-intersection targets (jai-ts-mode-references--targets name node) #'equal)))
-          (push (xref-make-match
-                 (buffer-substring-no-properties (line-beginning-position) (line-end-position))
-                 (xref-make-file-location buffer-file-name (line-number-at-pos pos)
-                                          (- pos (line-beginning-position)))
-                 (- (point) pos)) results))))
+          (save-excursion
+            (let ((end (point)))
+              (goto-char pos)
+              (push (xref-make-match
+                     (jai-ts-mode--source-line end)
+                     (xref-make-file-location buffer-file-name (line-number-at-pos)
+                                              (- pos (line-beginning-position)))
+                     (- end pos)) results))))))
     (nreverse results)))
 
 (defvar jai-ts-mode-references--negative nil
@@ -241,7 +244,7 @@ A modified symlink can keep its buffer tick across a change of target."
                                         entries)
                               'private 'shared)
                      members))
-          (jai-ts-mode-ripgrep-prefilter files name escaped misses)
+          (jai-ts-mode-ripgrep-prefilter files name misses)
           (dolist (file files)
             (let ((kind (gethash file members)))
               (when (and (eq kind 'shared) (not shared))
@@ -306,13 +309,7 @@ A modified symlink can keep its buffer tick across a change of target."
                     (jai-ts-mode-references--aggregate
                      (jai-ts-mode-references--aggregate name targets graph))
                     (project (and (eq jai-ts-mode-reference-scope 'project) (project-current nil)))
-                    ;; Keep the literal fast path for ordinary names and
-                    ;; for files without identifier escapes.
-                    (escaped (when (or (equal (treesit-node-field-name node) "member")
-                                       (jai-ts-mode-targets-label-p node)
-                                       (jai-ts-mode--member-owner (treesit-node-parent node)))
-                               (mapconcat (lambda (c) (regexp-quote (char-to-string c)))
-                                          name (rx (? "\\")))))
+                    (escaped (jai-ts-mode--identifier-pattern name))
                     (results (jai-ts-mode-references--search graph project name targets escaped)))
                  ;; Without a project the graph cannot find external importers.
                  (when (or results project (eq jai-ts-mode-reference-scope 'application))

@@ -33,13 +33,13 @@
          (selected
           (cond
            (member
-            (let ((name (treesit-node-text member t))
+            (let ((name (jai-ts-mode--identifier member))
                   (base (jai-ts-mode-types--expression
                          (treesit-node-child-by-field-name lhs "object") locals 0 0)))
               (cons (seq-filter (lambda (e) (equal name (jai-ts-mode-entry-name e))) (car base))
                     (cdr base))))
            ((equal (treesit-node-type lhs) "identifier")
-            (jai-ts-mode-types--select (treesit-node-text lhs t) lhs locals))))
+            (jai-ts-mode-types--select (jai-ts-mode--identifier lhs) lhs locals))))
          (entries (car selected)))
     (if-let* (((length= entries 1))
               (entry (jai-ts-mode-index-hydrate (car entries)))

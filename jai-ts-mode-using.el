@@ -59,7 +59,7 @@
             (jai-ts-mode-types--expression
              value (jai-ts-mode-visible-locals value (treesit-node-start value)) 0 0))
         (let ((locals (jai-ts-mode-visible-locals id (treesit-node-end decl))))
-          (when (assoc (treesit-node-text id t) locals)
+          (when (assoc (jai-ts-mode--identifier id) locals)
             (jai-ts-mode-types--expression id locals 0 0)))))))
 
 (defun jai-ts-mode-using-members (node pos)

@@ -49,17 +49,29 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
     (save-restriction
       (widen)
       (goto-char pos)
-      (xref-make-match
-       (buffer-substring-no-properties (line-beginning-position) (line-end-position))
-       (if (or file buffer-file-name)
-           (xref-make-file-location (or file buffer-file-name) (line-number-at-pos)
-                                    (- (point) (line-beginning-position)))
-         (xref-make-buffer-location (current-buffer) (point)))
-       (- (treesit-node-end (treesit-node-at pos 'jai)) pos)))))
+      (let ((end (treesit-node-end (treesit-node-at pos 'jai))))
+        (xref-make-match
+         (jai-ts-mode--source-line end)
+         (if (or file buffer-file-name)
+             (xref-make-file-location (or file buffer-file-name) (line-number-at-pos)
+                                      (- (point) (line-beginning-position)))
+           (xref-make-buffer-location (current-buffer) (point)))
+         (- end pos))))))
 
 (defun jai-ts-mode-xref--entry (file)
   "Return an xref to the beginning of FILE."
   (xref-make (file-name-nondirectory file) (xref-make-file-location file 1 0)))
+
+(defun jai-ts-mode-xref--name-length (entry)
+  "Measure the original spelling in ENTRY's source line."
+  (let ((name (jai-ts-mode-entry-name entry))
+        (line (jai-ts-mode-entry-summary entry))
+        (col (jai-ts-mode-entry-column entry))
+        (case-fold-search nil))
+    (if (and (string-search "\\" line col)
+             (eq col (string-match (jai-ts-mode--identifier-pattern name) line col)))
+        (- (match-end 0) col)
+      (length name))))
 
 (defun jai-ts-mode-xref--source-item (entry)
   (if-let* ((target (jai-ts-mode-index-target entry)))
@@ -69,7 +81,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
           (xref-make-match (jai-ts-mode-entry-summary entry)
                            (xref-make-file-location file (jai-ts-mode-entry-line entry)
                                                     (jai-ts-mode-entry-column entry))
-                           (length (jai-ts-mode-entry-name entry))))
+                           (jai-ts-mode-xref--name-length entry)))
       (jai-ts-mode-xref--item (jai-ts-mode-entry-pos entry)))))
 
 (defun jai-ts-mode-xref--source-definitions (node name)
@@ -115,8 +127,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
 (defun jai-ts-mode-xref--procedure-references (name node root)
   "Match overloads and named arguments within lexical ROOT only."
   (let ((targets (jai-ts-mode-references--targets name node)))
-    (cl-loop for id in (treesit-query-capture
-                        root `(((identifier) @id (:equal @id ,name))) nil nil t)
+    (cl-loop for id in (jai-ts-mode--identifiers-named root name)
              when (and (not (jai-ts-mode-declaration-name-p id))
                        (seq-intersection targets (jai-ts-mode-references--targets name id) #'equal))
              collect (jai-ts-mode-xref--item (treesit-node-start id)))))
@@ -147,7 +158,7 @@ Cache positions because restoring a restriction can invalidate syntax nodes."
               (widen)
               (let* ((node (jai-ts-mode--node-at-point))
                      (root (and node (jai-ts-mode-targets-label-p node)
-                                (equal identifier (treesit-node-text node t))
+                                (equal identifier (jai-ts-mode--identifier node))
                                 (jai-ts-mode--binding-root node)))
                      (entries (and root (jai-ts-mode-targets identifier node))))
                 (if (and entries

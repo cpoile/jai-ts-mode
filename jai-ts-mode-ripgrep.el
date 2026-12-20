@@ -47,8 +47,10 @@ Treat malformed output or a process error as an inconclusive search."
 (defun jai-ts-mode-ripgrep--run (program name pending misses)
   "Filter PENDING sources for NAME, honoring the platform's argument limit."
   ;; Match the conservative ASCII boundaries in the Elisp candidate test.
-  ;; Leave wide encodings, escape sequences and coding cookies to Emacs.
+  ;; An aligned spelling starts with a nonempty prefix before its first
+  ;; backslash. Keep possible prefixes, even across a line break.
   (let ((pattern (concat "(?-u:(?:^|[^a-zA-Z_])" name "(?:$|[^a-zA-Z_0-9])"
+                         "|" (substring name 0 1) "[a-zA-Z_0-9]*\\\\"
                          "|[\\x00\\x1b]|-\\*-|(?i:coding[ \\t]*:))"))
         (size 0) batch)
     (dolist (pair pending)
@@ -60,12 +62,12 @@ Treat malformed output or a process error as an inconclusive search."
         (cl-incf size cost)))
     (when batch (jai-ts-mode-ripgrep--batch program pattern batch misses))))
 
-(defun jai-ts-mode-ripgrep-prefilter (files name escaped misses)
+(defun jai-ts-mode-ripgrep-prefilter (files name misses)
   "Prime MISSES for NAME using only the explicit FILES from the resolver.
-Skip ESCAPED member searches and special file handlers.  The normal
+Skip special file handlers and ambiguous encodings.  The normal
 scan rechecks disk versions and uses the search's visiting buffer map."
   (when (and (memq jai-ts-mode-reference-prefilter '(auto ripgrep))
-             (not escaped) (not coding-system-for-read)
+             (not coding-system-for-read)
              (let ((case-fold-search nil))
                (string-match-p (rx bos (+ (any "a-zA-Z0-9_")) eos) name))
              (or (eq jai-ts-mode-reference-prefilter 'ripgrep)

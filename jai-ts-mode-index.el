@@ -239,7 +239,7 @@ The displayed signature always uses the original source."
                 (text (treesit-node-text bound t))
                 ((not (string-search "$" text))))
       (concat (apply #'concat (nreverse wrappers))
-              (if pattern (concat "$" (treesit-node-text name t)) text)))))
+              (if pattern (concat "$" (jai-ts-mode--identifier name)) text)))))
 
 (defun jai-ts-mode-index--parameters (proc start)
   "Return (NAME TEXT VARIADIC TYPE OFFSET [DEFAULT BOUND]).
@@ -257,7 +257,7 @@ separately from its generic pattern for matching read operators."
                                           (jai-ts-mode-index--parameter-default param (and struct text))))
                             (bound (and (not struct) text (string-search "/" text)
                                         (jai-ts-mode-index--restriction type))))
-                       (cl-list* (treesit-node-text id t)
+                       (cl-list* (jai-ts-mode--identifier id)
                                  display
                                  (and (jai-ts-mode-index-child type "varargs_type") t)
                                  (if bound (jai-ts-mode-index--restriction type t) text)
@@ -327,12 +327,15 @@ VALUE is the matching initializer, or :unknown outside a source scan."
            (result (and proc (treesit-node-child-by-field-name proc "result")))
            (bol (line-beginning-position))
            (eol (line-end-position))
-           (summary (if (not jai-ts-mode-index--line)
-                        (buffer-substring-no-properties bol eol)
+           (summary (cond
+                     ((and id (> (treesit-node-end id) eol))
+                      (jai-ts-mode--source-line (treesit-node-end id)))
+                     ((not jai-ts-mode-index--line) (buffer-substring-no-properties bol eol))
+                     (t
                       (when (or (not jai-ts-mode-index--summary)
                                 (/= bol (car jai-ts-mode-index--line)))
                         (setq jai-ts-mode-index--summary (buffer-substring-no-properties bol eol)))
-                      jai-ts-mode-index--summary))
+                      jai-ts-mode-index--summary)))
            (line (jai-ts-mode-index--line-number))
            (column (- (point) bol))
            (display (when (and id (not proc))
@@ -384,10 +387,7 @@ VALUE is the matching initializer, or :unknown outside a source scan."
 (cl-defun jai-ts-mode-index--entry (node id file scope &optional spec using (value :unknown) light)
   (let* ((target (or id node))
          (entry (jai-ts-mode-entry-create
-                 :name (and id (if (or (memq scope '(member enum-member))
-                                        (eq (car-safe scope) 'conditional-member))
-                                   (jai-ts-mode--identifier id)
-                                 (treesit-node-text id t)))
+                 :name (and id (jai-ts-mode--identifier id))
                  :kind (cond (spec "import")
                              ((equal (treesit-node-type node) "mixed_assignment") "variable_declaration")
                              (t (jai-ts-mode-index--intern-kind (treesit-node-type node))))
@@ -414,7 +414,7 @@ VALUE is the matching initializer, or :unknown outside a source scan."
               (when (and decl
                          (equal (treesit-node-type at) "identifier")
                          (= (treesit-node-start at) pos)
-                         (equal (treesit-node-text at t) name)
+                         (equal (jai-ts-mode--identifier at) name)
                          (equal (treesit-node-field-name at) "name")
                          (or (equal (treesit-node-type decl) kind)
                              (and (equal kind "import")
@@ -425,7 +425,7 @@ VALUE is the matching initializer, or :unknown outside a source scan."
             (when (and at
                        (equal (treesit-node-type at) "identifier")
                        (= (treesit-node-start at) pos)
-                       (equal (treesit-node-text at t) (cadr spec))
+                       (equal (jai-ts-mode--identifier at) (cadr spec))
                        (equal (treesit-node-type (treesit-node-parent at)) "using_statement"))
               (jai-ts-mode-index--populate-entry entry at nil :unknown)))
            (t
@@ -517,7 +517,9 @@ Dropping stale candidates could make an ambiguous overload look unique."
   (or (when-let* ((prefix (jai-ts-mode-index-child node "using_prefix")))
         (cl-loop for n in (treesit-node-children prefix t)
                  unless (treesit-node-check n 'extra)
-                 collect (let ((text (treesit-node-text n t)))
+                 collect (let ((text (if (equal (treesit-node-type n) "identifier")
+                                         (jai-ts-mode--identifier n)
+                                       (treesit-node-text n t))))
                            (if (and (equal (treesit-node-type n) "string")
                                     (length> text 1) (string-suffix-p "\"" text))
                                (substring text 1 -1)
@@ -552,7 +554,7 @@ When LIGHT is non-nil, omit detail fields and hydrate them on demand."
                    ("identifier"
                     (when (and using (equal (treesit-node-type parent) "using_statement"))
                       (push (jai-ts-mode-index--entry node nil file scope
-                                                      (list 'using (treesit-node-text node t))
+                                                      (list 'using (jai-ts-mode--identifier node))
                                                       using :unknown light)
                             entries)))
                    ("import"
