@@ -149,6 +149,7 @@ Keep only one search, and never retain a source buffer or parser.")
          (entry (and jai-ts-mode-entry-file (expand-file-name jai-ts-mode-entry-file)))
          (version (jai-ts-mode-index--version file))
          (source (and (bufferp (car version)) (car version))))
+    (when jai-ts-mode-index--observed (puthash file version jai-ts-mode-index--observed))
     (when (or source (and version (not (equal version (gethash file misses)))
                           (file-regular-p file) (file-readable-p file)))
       (with-current-buffer scratch
@@ -194,6 +195,83 @@ Scan each spelling first, as relative imports can resolve differently."
                 (push hit result)))))))
     (nreverse result)))
 
+(defvar jai-ts-mode-references--last nil
+  "Last project search: key, observed source versions and matching xrefs.")
+
+(defun jai-ts-mode-references--fresh-p (versions)
+  "Recheck disk sources, live edits and missing import candidates."
+  (let ((file-name-handler-alist nil)
+        (now (float-time)))
+    (cl-loop for path being the hash-keys of versions using (hash-values version)
+             always (if (eq version :missing)
+                        (not (jai-ts-mode-index--readable-p path))
+                      (and version (equal version (jai-ts-mode-index--version path now))
+                           (or (not (bufferp (car version)))
+                               (and (file-readable-p path)
+                                    ;; A modified alias keeps its tick if retargeted.
+                                    (with-current-buffer (car version)
+                                      (equal buffer-file-truename
+                                             (abbreviate-file-name (file-truename buffer-file-name)))))))))))
+
+(defun jai-ts-mode-references--collect (files graph name targets escaped misses)
+  "Scan FILES in their own scopes, sharing the origin GRAPH where possible."
+  (let ((jai-ts-mode-index--graph graph)
+        (members (make-hash-table :test #'equal))
+        (shared (and jai-ts-mode-references--aggregate
+                     (jai-ts-mode-index--table (list jai-ts-mode-references--aggregate))))
+        (scratch (generate-new-buffer " *jai-reference-scan*" t))
+        (jai-ts-mode-references--parser (generate-new-buffer " *jai-reference-parse*" t))
+        hits)
+    (unwind-protect
+        (jai-ts-mode-index--with-scratch
+          (pcase-dolist (`(,file . ,entries) graph)
+            (puthash file (if (seq-some (lambda (e)
+                                          (and (eq 'file (jai-ts-mode-entry-scope e))
+                                               (or (not jai-ts-mode-references--aggregate)
+                                                   (equal name (jai-ts-mode-entry-name e)))))
+                                        entries)
+                              'private 'shared)
+                     members))
+          (dolist (file files)
+            (let ((kind (gethash file members)))
+              (when (and (eq kind 'shared) (not shared))
+                ;; No file owns the common view, so exclude all file-private names.
+                (let ((buffer-file-name nil))
+                  (setq shared (jai-ts-mode-index--overlay
+                                (jai-ts-mode-index--dependencies nil) nil))))
+              (push (jai-ts-mode-references--scan
+                     file name targets (and kind graph) (and (eq kind 'shared) shared)
+                     escaped scratch misses)
+                    hits))))
+      (kill-buffer jai-ts-mode-references--parser)
+      (kill-buffer scratch))
+    (jai-ts-mode-references--unique (nreverse hits))))
+
+(defun jai-ts-mode-references--search (graph project name targets escaped)
+  "Reuse at most one project result, after checking membership and dependencies."
+  (let* ((files (jai-ts-mode-references--files graph project))
+         (key (list name escaped (if project (project-root project) default-directory)))
+         (query (and project
+                     (list key targets files buffer-file-name default-directory (mapcar #'car graph)
+                           jai-ts-mode-entry-file
+                           (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory))
+                           (copy-sequence jai-ts-mode-module-path))))
+         (last jai-ts-mode-references--last))
+    (if (and query (equal query (car last)) (jai-ts-mode-references--fresh-p (cadr last)))
+        (copy-sequence (nth 2 last))
+      (let* ((jai-ts-mode-index--observed (and query (make-hash-table :test #'equal)))
+             (misses (if (equal key (car jai-ts-mode-references--negative))
+                         (cdr jai-ts-mode-references--negative)
+                       (cdr (setq jai-ts-mode-references--negative
+                                  (cons key (make-hash-table :test #'equal))))))
+             (hits (jai-ts-mode-references--collect files graph name targets escaped misses)))
+        ;; Consult and other front ends may sort the list destructively.
+        (when query
+          (setq jai-ts-mode-references--last
+                (and (length< hits 2000)
+                     (list query jai-ts-mode-index--observed (copy-sequence hits)))))
+        hits))))
+
 (defun jai-ts-mode-references (name node)
   "Return (resolved . XREFS) for a known source name, nil for fallback."
   (when (and jai-ts-mode-reference-scope buffer-file-name
@@ -213,7 +291,6 @@ Scan each spelling first, as relative imports can resolve differently."
                     (jai-ts-mode-references--aggregate
                      (jai-ts-mode-references--aggregate name targets graph))
                     (project (and (eq jai-ts-mode-reference-scope 'project) (project-current nil)))
-                    (members (make-hash-table :test #'equal))
                     ;; Keep the literal fast path for ordinary names and
                     ;; for files without identifier escapes.
                     (escaped (when (or (equal (treesit-node-field-name node) "member")
@@ -221,44 +298,10 @@ Scan each spelling first, as relative imports can resolve differently."
                                        (jai-ts-mode--member-owner (treesit-node-parent node)))
                                (mapconcat (lambda (c) (regexp-quote (char-to-string c)))
                                           name (rx (? "\\")))))
-                    (key (list name escaped (if project (project-root project) default-directory)))
-                    (misses (if (equal key (car jai-ts-mode-references--negative))
-                                (cdr jai-ts-mode-references--negative)
-                              (cdr (setq jai-ts-mode-references--negative
-                                         (cons key (make-hash-table :test #'equal))))))
-                    (jai-ts-mode-index--graph graph)
-                    (shared (and jai-ts-mode-references--aggregate
-                                 (jai-ts-mode-index--table (list jai-ts-mode-references--aggregate))))
-                    hits)
-               (pcase-dolist (`(,file . ,entries) graph)
-                 (puthash file (if (seq-some (lambda (e)
-                                               (and (eq 'file (jai-ts-mode-entry-scope e))
-                                                    (or (not jai-ts-mode-references--aggregate)
-                                                        (equal name (jai-ts-mode-entry-name e)))))
-                                             entries)
-                                   'private 'shared)
-                          members))
-               (let ((scratch (generate-new-buffer " *jai-reference-scan*" t))
-                     (jai-ts-mode-references--parser (generate-new-buffer " *jai-reference-parse*" t)))
-                 (unwind-protect
-                     (jai-ts-mode-index--with-scratch
-                      (dolist (file (jai-ts-mode-references--files graph project))
-                        (let ((kind (gethash file members)))
-                          (when (and (eq kind 'shared) (not shared))
-                            ;; No file owns the common view, so exclude all file-private names.
-                            (let ((buffer-file-name nil))
-                              (setq shared (jai-ts-mode-index--overlay
-                                            (jai-ts-mode-index--dependencies nil) nil))))
-                          (push (jai-ts-mode-references--scan
-                                 file name targets (and kind graph) (and (eq kind 'shared) shared)
-                                 escaped scratch misses)
-                                hits))))
-                   (kill-buffer jai-ts-mode-references--parser)
-                   (kill-buffer scratch)))
-               (let ((results (jai-ts-mode-references--unique (nreverse hits))))
+                    (results (jai-ts-mode-references--search graph project name targets escaped)))
                  ;; Without a project the graph cannot find external importers.
                  (when (or results project (eq jai-ts-mode-reference-scope 'application))
-                   (cons 'resolved results)))))))))))
+                   (cons 'resolved results))))))))))
 
 (provide 'jai-ts-mode-references)
 ;;; jai-ts-mode-references.el ends here

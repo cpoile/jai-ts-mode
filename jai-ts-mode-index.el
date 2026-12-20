@@ -1001,6 +1001,7 @@ Stop at EOF or a closing brace.  A BRANCH inherits the enclosing SCOPE."
   "Read only candidate loaders on a cold reverse lookup."
   (let ((key (jai-ts-mode-index--version file))
         (old (gethash file jai-ts-mode-index--edges)))
+    (when jai-ts-mode-index--observed (puthash file key jai-ts-mode-index--observed))
     (unless (equal key (car old))
       (let ((loads
              (when (or (bufferp (car key))
@@ -1024,12 +1025,20 @@ Stop at EOF or a closing brace.  A BRANCH inherits the enclosing SCOPE."
       (when (and dir (not (member dir stops))
                  (let ((file-name-handler-alist (if local nil file-name-handler-alist)))
                    (and (file-accessible-directory-p dir) (file-readable-p dir))))
+        ;; A newly created sibling can be a reverse #load edge.
+        (when jai-ts-mode-index--observed
+          (puthash dir (jai-ts-mode-index--version dir) jai-ts-mode-index--observed))
         (let ((candidates (let ((file-name-handler-alist (if local nil file-name-handler-alist)))
                             (directory-files dir t "\\.jai\\'" t))))
           (dolist (candidate candidates)
             (when (and (not (equal candidate file))
                        (let ((file-name-handler-alist (if local nil file-name-handler-alist)))
-                         (and (file-regular-p candidate) (file-readable-p candidate)))
+                         (or (jai-ts-mode-index--readable-p candidate)
+                             ;; A dangling link can become a loader without
+                             ;; changing this directory's modification time.
+                             (when jai-ts-mode-index--observed
+                               (puthash candidate :missing jai-ts-mode-index--observed)
+                               nil)))
                        (member file (jai-ts-mode-index--loads candidate)))
               (push candidate parents))))
         (setq dir (let ((file-name-handler-alist (if local nil file-name-handler-alist)))
@@ -1120,8 +1129,11 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
   "Prefer the configured entry point only when it loads this source."
   (let* ((file buffer-file-name)
          (root (and file jai-ts-mode-entry-file (expand-file-name jai-ts-mode-entry-file)))
-         (graph (and root (not (file-remote-p root)) (file-regular-p root)
-                     (jai-ts-mode-index--closure root))))
+         (graph (and root (not (file-remote-p root))
+                     (if (file-regular-p root) (jai-ts-mode-index--closure root)
+                       (when jai-ts-mode-index--observed
+                         (puthash root :missing jai-ts-mode-index--observed))
+                       nil))))
     (if (and graph (assoc file graph)) graph
       (jai-ts-mode-index--closure file t))))
 
@@ -1809,6 +1821,14 @@ table's canonicalization map as the key for case-insensitive matches."
                         ((and valid (eq entries (nth 3 old))) (nth 4 old))
                         (key (jai-ts-mode-index--file-view deps entries))
                         (t (jai-ts-mode-index--overlay deps entries)))))
+      ;; A reference search can consume a base built or reused in its own
+      ;; observation scope.  Include that base's imports in the outer check.
+      (when (and jai-ts-mode-index--observed (not valid) (jai-ts-mode-index--base-p deps))
+        (maphash (lambda (path version)
+                   ;; An overlay may already have supplied a newer live edit.
+                   (unless (gethash path jai-ts-mode-index--observed)
+                     (puthash path version jai-ts-mode-index--observed)))
+                 (jai-ts-mode-index--base-versions deps)))
       (when key
         (when (and jai-ts-mode-index-typing (not jai-ts-mode-cache--transient))
           (if valid (cl-incf jai-ts-mode-index--snapshot-hits)
