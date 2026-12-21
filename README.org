@@ -6,8 +6,10 @@ See [[file:CHANGELOG.org][what changed in 0.2.0]] for upgrade instructions.
 #+ATTR_HTML: :clear right
 [[file:images/example-highlighting.png]]
 
-=#if false { ... }= (and the inactive =else= branch of =#if true=) are
-displayed in =font-lock-comment-face= and re-fontify automatically when toggled:
+Inactive =#if= branches use =font-lock-comment-face= and update as you edit.
+The mode recognizes booleans, integers (zero is false), and literal comparisons
+such as ~#if 1 == 0~. If the condition is unknown, both branches keep their
+normal highlighting.
 
 #+ATTR_HTML: :clear right
 [[file:images/static-if-false-example.png]]

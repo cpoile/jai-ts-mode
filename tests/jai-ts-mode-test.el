@@ -339,6 +339,40 @@ f :: (n: int, m: int) -> int {
     (should (equal (buffer-string)
                    "S :: struct {\n    a:           int;\n    longer_name: float;\n}\n"))))
 
+(ert-deftest jai-ts-mode-static-if-literal-conditions ()
+  (with-temp-buffer
+    (insert "#if 0 { helper :: () { print(\"off\"); } }
+#if DEBUG == 0 { release(); } else { trace(); }
+f :: () { if 0 { ordinary(); } }")
+    (jai-ts-mode-tests--check-faces
+     '(("0" . font-lock-number-face)
+       ("{" . font-lock-comment-face)
+       ("helper" . font-lock-comment-face)
+       ("off" . font-lock-comment-face)
+       ("} }" . font-lock-comment-face)
+       ("release" . font-lock-function-call-face)
+       ("trace" . font-lock-function-call-face)
+       ("ordinary" . font-lock-function-call-face)))))
+
+(ert-deftest jai-ts-mode-static-if-toggle ()
+  (skip-unless (treesit-language-available-p 'jai))
+  (with-temp-buffer
+    (insert "#if 0\n{ yes(); } else { no(); }")
+    (jai-ts-mode)
+    (dolist (case '(("0" nil) ("1" t) ("1 == 0" nil) ("(0x10 == 1_6)" t)
+                    ("0b11 /* three */ < 0o2" nil) ("true" t) ("false" nil)))
+      (goto-char (point-min))
+      (search-forward "#if ")
+      (delete-region (point) (line-end-position))
+      (insert (car case))
+      (font-lock-ensure)
+      (search-forward "yes")
+      (should (eq (get-text-property (1- (point)) 'face)
+                  (if (cadr case) 'font-lock-function-call-face 'font-lock-comment-face)))
+      (search-forward "no")
+      (should (eq (get-text-property (1- (point)) 'face)
+                  (if (cadr case) 'font-lock-comment-face 'font-lock-function-call-face))))))
+
 (ert-deftest jai-ts-mode-static-if-refontify-region ()
   (skip-unless (treesit-language-available-p 'jai))
   (with-temp-buffer

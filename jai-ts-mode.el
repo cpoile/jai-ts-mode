@@ -146,6 +146,43 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
   :type '(repeat (list (choice (const nil) string) string (choice (const nil) function) function))
   :group 'jai-ts)
 
+(defun jai-ts-mode--static-if-value (node)
+  "Return the integer value of a literal condition NODE, or nil if unknown.
+Represent false and true as 0 and 1 so unknown is distinct from false."
+  (pcase (treesit-node-type node)
+    ("boolean" (if (equal (treesit-node-text node t) "true") 1 0))
+    ("integer"
+     (let ((digits (downcase (string-replace "_" "" (treesit-node-text node t)))))
+       (cond ((string-prefix-p "0x" digits) (string-to-number (substring digits 2) 16))
+             ((string-prefix-p "0b" digits) (string-to-number (substring digits 2) 2))
+             ((string-prefix-p "0o" digits) (string-to-number (substring digits 2) 8))
+             (t (string-to-number digits)))))
+    ("parenthesized_expression"
+     (when-let* ((inner (seq-find (lambda (child) (not (treesit-node-check child 'extra)))
+                                  (treesit-node-children node t))))
+       (jai-ts-mode--static-if-value inner)))
+    ("binary_expression"
+     (when-let* ((op (treesit-node-child-by-field-name node "operator"))
+                 (compare (pcase (treesit-node-type op)
+                            ("==" #'=) ("!=" #'/=)
+                            ("<" #'<) ("<=" #'<=) (">" #'>) (">=" #'>=)))
+                 (left (jai-ts-mode--static-if-value
+                        (treesit-node-child-by-field-name node "left")))
+                 (right (jai-ts-mode--static-if-value
+                         (treesit-node-child-by-field-name node "right"))))
+       (if (funcall compare left right) 1 0)))))
+
+(defun jai-ts-mode--fontify-static-if (node override start end &rest _)
+  "Highlight the inactive branch of NODE within START and END using OVERRIDE."
+  (when-let* ((condition (treesit-node-child-by-field-name node "condition"))
+              ((not (treesit-node-check condition 'has-error)))
+              (value (jai-ts-mode--static-if-value condition))
+              (branch (treesit-node-child-by-field-name
+                       node (if (zerop value) "consequence" "alternative"))))
+    (treesit-fontify-with-override
+     (treesit-node-start branch) (treesit-node-end branch)
+     'font-lock-comment-face override start end)))
+
 (defun jai-ts-mode--enclosing-static-if (position)
   "Return the outermost `static_if_statement' around POSITION, or nil."
   (when (and (>= position (point-min)) (<= position (point-max)))
@@ -162,8 +199,8 @@ Each entry is (CATEGORY REGEXP PRED NAME-FN)."
 
 (defun jai-ts-mode--extend-font-lock-region-for-static-if (start end _old-length)
   "Extend fontification around a `#if' containing START through END.
-Used on `jit-lock-after-change-extend-region-functions' so editing a
-`#if false' / `#if true' condition immediately updates its branches."
+Used on `jit-lock-after-change-extend-region-functions' so editing the
+condition immediately updates its branches."
   (dolist (position (list start (max start (1- end)) (1- start)))
     (when-let* ((node (jai-ts-mode--enclosing-static-if position)))
       (setq jit-lock-start (min jit-lock-start (treesit-node-start node))
@@ -290,9 +327,7 @@ Used on `jit-lock-after-change-extend-region-functions' so editing a
   "Queries shared by the structural, editor, and earlier parsers.")
 
 (defconst jai-ts-mode--structural-queries
-  '((comment
-     (static_if_statement condition: (boolean "false") consequence: (block) @font-lock-comment-face)
-     (static_if_statement condition: (boolean "true") alternative: (block) @font-lock-comment-face))
+  '((comment (static_if_statement) @jai-ts-mode--fontify-static-if)
     (function
      (procedure_declaration name: (operator_name) @font-lock-function-name-face))
     (keyword
