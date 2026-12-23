@@ -80,6 +80,47 @@ Windows cannot overwrite the existing path in `make-symbolic-link'."
       (should-not (gethash "c" table))
       (should-not (gethash "unrelated" table)))))
 
+(ert-deftest jai-ts-mode-index-sibling-entry-loads ()
+  (jai-ts-mode-test-project
+      '(("src/unit.jai" . "work :: () { NewArray(); }")
+        (".projectile" . "")
+        ("src/main.jai" . "unrelated :: 1;")
+        ("tests/main.jai" . "#import \"Basic\"; #load \"suite.jai\";")
+        ("tests/suite.jai" . "#load \"../src/unit.jai\";")
+        ("other/main.jai" . "// #load \"../src/unit.jai\";\nwrong :: 1;")
+        ("sdk/modules/Basic/module.jai" . "NewArray :: () {}"))
+    (goto-char (point-min))
+    (search-forward "NewArray")
+    (backward-char)
+    (cl-flet ((defs () (xref-backend-definitions 'jai-ts-mode "NewArray")))
+      (should (equal (mapcar #'xref-item-location (defs))
+                     (list (xref-make-file-location
+                            (expand-file-name "sdk/modules/Basic/module.jai" root) 1 0))))
+      (let ((table (jai-ts-mode-index-visible)))
+        (should-not (gethash "unrelated" table))
+        (should-not (gethash "wrong" table)))
+      (with-current-buffer (find-file-noselect (expand-file-name "tests/suite.jai" root))
+        (erase-buffer))
+      (should-not (defs)))))
+
+(ert-deftest jai-ts-mode-index-sibling-entry-precedence ()
+  (jai-ts-mode-test-project
+      '(("src/unit.jai" . "")
+        ("jails.json" . "{}")
+        ("a/main.jai" . "#load \"../src/unit.jai\"; a :: 1;")
+        ("b/main.jai" . "#load \"../src/unit.jai\"; b :: 2;"))
+    ;; Two applications load this source.  Don't merge them or guess.
+    (let ((table (jai-ts-mode-index-visible)))
+      (should-not (gethash "a" table))
+      (should-not (gethash "b" table)))
+    (let ((jai-ts-mode-entry-file (expand-file-name "a/main.jai" root)))
+      (should (gethash "a" (jai-ts-mode-index-visible))))
+    (write-region "" nil (expand-file-name "b/main.jai" root) nil 'silent)
+    (write-region "#load \"unit.jai\"; nearby :: 3;" nil "main.jai" nil 'silent)
+    (let ((table (jai-ts-mode-index-visible)))
+      (should (gethash "nearby" table))
+      (should-not (gethash "a" table)))))
+
 (ert-deftest jai-ts-mode-index-private-and-filtered-imports ()
   (jai-ts-mode-test-project
       '(("app.jai" . "using,only(x) Lib :: #import \"Stuff\";")

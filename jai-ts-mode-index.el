@@ -1314,6 +1314,36 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
 (defun jai-ts-mode-index--application ()
   (or jai-ts-mode-index--graph (jai-ts-mode-index--discover)))
 
+(defun jai-ts-mode-index--project-root-p (dir)
+  "Return non-nil for a project boundary used in sibling entry discovery."
+  (seq-some (lambda (name) (file-exists-p (expand-file-name name dir)))
+            '(".git" "jails.json" ".projectile")))
+
+(defun jai-ts-mode-index--sibling-application (file)
+  "Find a unique sibling main.jai whose literal #load chain reaches FILE.
+Only probe immediate subdirectories of a local project root."
+  (let* ((dir (file-name-directory file))
+         (root (file-name-directory (directory-file-name dir)))
+         result)
+    (when (and root (not (file-remote-p file))
+               (not (member (file-name-nondirectory file) '("main.jai" "module.jai")))
+               (jai-ts-mode-index--project-root-p root)
+               (file-readable-p root) (file-accessible-directory-p root)
+               (not (jai-ts-mode-index--project-root-p dir))
+               (not (file-exists-p (expand-file-name "module.jai" dir))))
+      ;; The reverse search already observes ROOT for newly added directories.
+      (catch 'ambiguous
+        (dolist (item (directory-files-and-attributes root t "^[^.]" t) result)
+          (when-let* (((eq t (file-attribute-type (cdr item))))
+                      (sibling (file-name-as-directory (car item)))
+                      ((not (equal sibling dir)))
+                      (entry (jai-ts-mode-index-resolve '(load "main.jai") sibling))
+                      ((not (jai-ts-mode-index--project-root-p sibling)))
+                      (graph (jai-ts-mode-index--closure entry))
+                      ((assoc file graph)))
+            (when result (throw 'ambiguous nil))
+            (setq result graph)))))))
+
 (defun jai-ts-mode-index--discover ()
   "Prefer the configured entry point only when it loads this source."
   (let* ((file buffer-file-name)
@@ -1324,7 +1354,11 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
                          (puthash root :missing jai-ts-mode-index--observed))
                        nil))))
     (if (and graph (assoc file graph)) graph
-      (jai-ts-mode-index--closure file t))))
+      (let ((nearby (jai-ts-mode-index--closure file t)))
+        ;; A verified parent precedes FILE in the reverse traversal.
+        (or (and file (equal file (caar nearby))
+                 (jai-ts-mode-index--sibling-application file))
+            nearby)))))
 
 (defun jai-ts-mode-index--allowed (filter name)
   (pcase filter
