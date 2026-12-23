@@ -44,7 +44,6 @@
 
 ;;; Code:
 
-(require 'compile)
 (require 'seq)
 (require 'treesit)
 
@@ -548,8 +547,12 @@ condition immediately updates its branches."
 
 (defconst jai-ts-mode-error-regexp
   "^\\([^ \n:]+.*\.jai\\):\\([0-9]+\\),\\([0-9]+\\):")
-(push `(jai ,jai-ts-mode-error-regexp 1 2 3 2) compilation-error-regexp-alist-alist)
-(push 'jai compilation-error-regexp-alist)
+(defvar compilation-error-regexp-alist-alist)
+(defvar compilation-error-regexp-alist)
+(with-eval-after-load 'compile
+  (add-to-list 'compilation-error-regexp-alist-alist
+               `(jai ,jai-ts-mode-error-regexp 1 2 3 2))
+  (add-to-list 'compilation-error-regexp-alist 'jai))
 
 (defun jai-ts-mode--matching-brace ()
   "Jump to matching { or (."

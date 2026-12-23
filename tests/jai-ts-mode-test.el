@@ -1,7 +1,7 @@
 ;;; jai-ts-mode-test.el --- Jai parser and editor integration tests -*- lexical-binding: t; -*-
 
 (require 'ert)
-(require 'compile)
+(require 'package)
 (require 'jit-lock)
 (require 'seq)
 (require 'jai-ts-mode)
@@ -20,6 +20,40 @@
   (dolist (pair pairs)
     (search-forward (car pair))
     (should (eq (get-text-property (1- (point)) 'face) (cdr pair)))))
+
+(defun jai-ts-mode-tests--fresh-emacs (form)
+  "Run FORM before the test suite's dependencies have been loaded."
+  (with-temp-buffer
+    (unless (eq 0 (call-process (expand-file-name invocation-name invocation-directory)
+                                nil t nil "-Q" "--batch" "-L" "." "--eval"
+                                (prin1-to-string form)))
+      (ert-fail (buffer-string)))))
+
+(ert-deftest jai-ts-mode-deferred-compilation ()
+  (let ((default-directory (file-name-directory (locate-library "jai-ts-mode.el"))))
+    (jai-ts-mode-tests--fresh-emacs
+     '(progn
+        (require 'jai-ts-mode)
+        (when (featurep 'compile) (error "Loaded compile eagerly"))
+        (require 'compile)
+        (unless (and (memq 'jai compilation-error-regexp-alist)
+                     (equal (cadr (assq 'jai compilation-error-regexp-alist-alist))
+                            jai-ts-mode-error-regexp))
+          (error "Missing Jai compilation matcher"))))))
+
+(ert-deftest jai-ts-mode-package-autoloads ()
+  (let ((dir (make-temp-file "jai-autoloads" t)))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory dir)))
+          (copy-file (locate-library "jai-ts-mode.el") "jai-ts-mode.el")
+          (package-generate-autoloads "jai-ts-mode" default-directory)
+          (jai-ts-mode-tests--fresh-emacs
+           '(progn
+              (load "jai-ts-mode-autoloads")
+              (unless (and (autoloadp (symbol-function 'jai-ts-mode))
+                           (featurep 'treesit))
+                (error "Jai autoloads failed to initialize")))))
+      (delete-directory dir t))))
 
 (ert-deftest jai-ts-mode-declaration-names ()
   (with-temp-buffer
@@ -312,6 +346,30 @@ f :: (n: int, m: int) -> int {
       (backward-char)
       (treesit-end-of-thing (if (= emacs-major-version 30) 'jai-list 'list))
       (should (eq (char-before) ?\))))))
+
+(ert-deftest jai-ts-mode-standalone-else-indentation ()
+  (skip-unless (treesit-language-available-p 'jai))
+  (let ((expected "f :: () {
+    if foo log(\"foo\");
+    else log(\"bar\");
+    if foo
+        log(\"foo\");
+    else
+        log(\"bar\");
+    if foo {
+        log(\"foo\");
+    }
+    else {
+        log(\"bar\");
+    }
+}
+"))
+    (with-temp-buffer
+      (insert (replace-regexp-in-string "^ +" "" expected))
+      (jai-ts-mode)
+      (let ((jai-ts-mode-indent-offset 4))
+        (indent-region (point-min) (point-max)))
+      (should (equal (buffer-string) expected)))))
 
 (ert-deftest jai-ts-mode-if-case-indentation ()
   (skip-unless (treesit-language-available-p 'jai))
