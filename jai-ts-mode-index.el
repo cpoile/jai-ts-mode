@@ -762,6 +762,18 @@ Truenames follow symlinks without conflating distinct hard links."
           (push buf (gethash target targets)))))
     (cons names targets)))
 
+(defun jai-ts-mode-index--buffer-stamp ()
+  "Identify the buffer text and the top-level parse used for indexing.
+Tree-sitter can replace a partial tree without changing the text tick.
+Check the root without walking declarations or retaining syntax nodes."
+  (cons (buffer-chars-modified-tick)
+        (when-let* ((parser (jai-ts-mode--parser)))
+          (save-restriction
+            (widen)
+            (let ((root (treesit-parser-root-node parser)))
+              (list (treesit-node-start root) (treesit-node-end root)
+                    (treesit-node-child-count root t) (treesit-node-check root 'has-error)))))))
+
 (defun jai-ts-mode-index--buffer-version (file buf)
   "Return BUF's version for FILE unless its visiting path was retargeted.
 Keep unsaved text for the exact path even after a symlink change."
@@ -770,7 +782,7 @@ Keep unsaved text for the exact path even after a symlink change."
       (when (or (null buffer-file-truename)
                 (and (buffer-modified-p) (equal file buffer-file-name))
                 (equal buffer-file-truename (abbreviate-file-name (file-truename buffer-file-name))))
-        (cons buf (buffer-chars-modified-tick))))))
+        (cons buf (jai-ts-mode-index--buffer-stamp))))))
 
 (defun jai-ts-mode-index--alias-version (file target)
   "Return a visited version of TARGET, skipping retargeted aliases."
@@ -1519,7 +1531,7 @@ Keep the observations too, including missing loads and duplicate aliases."
     (cond
      ((not version) (numberp (jai-ts-mode-entry-line entry))) ; Local or anonymous.
      ((eq (car version) (current-buffer))
-      (or (= (cdr version) (buffer-chars-modified-tick))
+      (or (equal (cdr version) (jai-ts-mode-index--buffer-stamp))
           ;; The typing overlay tracks edits within a procedure body.
           (and jai-ts-mode-index--body
                (equal jai-ts-mode-index--tick (buffer-chars-modified-tick))

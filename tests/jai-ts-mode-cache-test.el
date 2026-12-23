@@ -83,6 +83,31 @@
             (kill-buffer buf))))
       (should-not (jai-ts-mode-index-get "fallback" (jai-ts-mode-index-view))))))
 
+(ert-deftest jai-ts-mode-cache-jump-after-partial-parse ()
+  "A full parse can restore missing declarations without a text edit."
+  (jai-ts-mode-test-project
+      '(("main.jai" . "advance :: () {}\npoll_steps :: () {}\nrun :: () { poll_steps(); }"))
+    (let ((parser (jai-ts-mode--parser))
+          (tick (buffer-chars-modified-tick))
+          (jai-ts-mode-reference-scope 'application))
+      (goto-char (point-min))
+      (forward-line 1)
+      (treesit-parser-set-included-ranges parser (list (cons (point-min) (point))))
+      (let ((jai-ts-mode-index-typing t))
+        (should (gethash "advance" (jai-ts-mode-index-visible)))
+        (should-not (gethash "poll_steps" (jai-ts-mode-index-visible))))
+      (treesit-parser-set-included-ranges parser nil)
+      (should (= tick (buffer-chars-modified-tick)))
+      (goto-char (point-max))
+      (search-backward "poll_steps")
+      (should (equal (mapcar #'xref-item-location
+                             (xref-backend-definitions 'jai-ts-mode "poll_steps"))
+                     (list (xref-make-file-location buffer-file-name 2 0))))
+      (search-backward "poll_steps")
+      (should (equal (mapcar #'xref-item-location
+                             (xref-backend-references 'jai-ts-mode "poll_steps"))
+                     (list (xref-make-file-location buffer-file-name 3 12)))))))
+
 (ert-deftest jai-ts-mode-cache-jump-validates-disk ()
   (jai-ts-mode-test-project
       '(("app.jai" . "#import \"Lib\";") ("sdk/modules/Lib.jai" . "original :: 1;"))
