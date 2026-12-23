@@ -815,8 +815,10 @@ Keep unsaved text for the exact path even after a symlink change."
                    (remhash path jai-ts-mode-index--files)
                    (remhash path jai-ts-mode-index--edges)))
                jai-ts-mode-index--access)))
+  ;; Scan buffers temporarily bind buffer-file-name.  Only buffers present
+  ;; at the start of the traversal can supply visiting edits.
   (or (jai-ts-mode-index--buffer-version
-       file (if (and jai-ts-mode-index--buffers (not (memq system-type '(windows-nt ms-dos cygwin))))
+       file (if jai-ts-mode-index--buffers
                 (gethash file (car jai-ts-mode-index--buffers))
               (get-file-buffer file)))
       (jai-ts-mode-index--disk-version file t)))

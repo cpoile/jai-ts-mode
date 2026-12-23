@@ -78,6 +78,10 @@ scan rechecks disk versions and uses the search's visiting buffer map."
             (dolist (file files)
               ;; The regular scan checks existing misses for staleness.
               (when-let* (((not (gethash file misses)))
+                          ;; Windows can reinterpret UTF-8 arguments in the ANSI
+                          ;; code page.  Leave these paths to the Emacs scan.
+                          ((or (not (eq system-type 'windows-nt))
+                               (not (string-match-p (rx (not ascii)) file))))
                           ((not (find-file-name-handler file 'insert-file-contents)))
                           ((member (assoc-default file file-coding-system-alist #'string-match-p)
                                    '(nil undecided (undecided))))

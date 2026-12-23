@@ -122,7 +122,7 @@
                             (make-symbolic-link "src/unit.jai" "unit.jai") t)
                    (file-error nil)))
     (should (= 2 (length (jai-ts-mode-index--application))))
-    (make-symbolic-link "src/other.jai" "unit.jai" t)
+    (jai-ts-mode-test-replace-link "src/other.jai" "unit.jai")
     (should (= 3 (length (jai-ts-mode-index--application))))
     (should (gethash "two" (jai-ts-mode-index-visible)))
     (write-region "updated :: 3;" nil "src/other.jai" nil 'silent)

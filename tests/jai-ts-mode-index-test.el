@@ -26,6 +26,21 @@
            (kill-buffer buf)))
        (delete-directory root t))))
 
+(defun jai-ts-mode-test-replace-link (target link)
+  "Replace a fixture file or symlink at LINK with a link to TARGET.
+Windows cannot overwrite the existing path in `make-symbolic-link'."
+  (delete-file link)
+  (make-symbolic-link target link))
+
+(ert-deftest jai-ts-mode-index-ignore-temporary-scan-buffer ()
+  (jai-ts-mode-test-project '(("main.jai" . "") ("lib.jai" . "x :: 1;"))
+    (let* ((file (expand-file-name "lib.jai" root))
+           (jai-ts-mode-index--buffers (jai-ts-mode-index--buffer-table))
+           (version (jai-ts-mode-index--version file)))
+      (with-temp-buffer
+        (let ((buffer-file-name file))
+          (should (equal version (jai-ts-mode-index--version file))))))))
+
 (ert-deftest jai-ts-mode-index-multiple-constants-and-enum-type ()
   (with-temp-buffer
     (insert "A, B :: First, Second; Color :: enum u8 { RED; }")
