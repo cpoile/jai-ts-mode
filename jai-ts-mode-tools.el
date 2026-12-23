@@ -17,8 +17,38 @@ Use `jai-ts-mode-tools-mode' to toggle them in the current buffer."
   "Install Eldoc signatures when enabling source tools."
   :type 'boolean :group 'jai-ts)
 
+(defcustom jai-ts-mode-rename-preview nil
+  "Show a diff and ask before applying a local or project rename.
+This does not affect the compiler trust prompt."
+  :type 'boolean :group 'jai-ts)
+
 (defconst jai-ts-mode-tools--directory
   (file-name-directory (or load-file-name buffer-file-name)))
+
+(declare-function jai-ts-mode-rename--run "jai-ts-mode-rename" (prefix))
+
+;;;###autoload
+(defun jai-ts-mode-rename (&optional prefix)
+  "Rename the Jai identifier at point without saving affected buffers.
+Check simple local variables in memory.  With PREFIX, force a compiler
+check.  With two universal prefixes, also choose the root and entry
+manually.  Only compile trusted projects.
+Enable `jai-ts-mode-rename-preview' to review changes before applying them."
+  (interactive "P")
+  (let ((load-path (cons jai-ts-mode-tools--directory load-path)))
+    (require 'jai-ts-mode-rename)
+    (jai-ts-mode-rename--run prefix)))
+
+(declare-function jai-ts-mode-rename--undo "jai-ts-mode-rename" ())
+
+;;;###autoload
+(defun jai-ts-mode-undo-rename ()
+  "Undo the last Jai rename across all affected buffers in this Emacs.
+All must still be open, unsaved, writable and unchanged since the rename."
+  (interactive)
+  (let ((load-path (cons jai-ts-mode-tools--directory load-path)))
+    (require 'jai-ts-mode-rename)
+    (jai-ts-mode-rename--undo)))
 
 (declare-function jai-ts-mode-stats-report "jai-ts-mode-stats" ())
 

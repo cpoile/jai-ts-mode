@@ -1,3 +1,11 @@
+* Unreleased
+
+- Add =jai-ts-mode-rename= and =jai-ts-mode-undo-rename=. Simple local
+  variables use lexical scope. Other renames require =jai= on PATH and
+  =jai-ts-mode-rename.jai= installed alongside the Elisp files. Only
+  compile trusted projects because Jai can run =#run= code.
+- Set =jai-ts-mode-rename-preview= to =t= to review changes before applying.
+
 * 0.2.0
 
 ** Upgrading

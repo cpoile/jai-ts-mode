@@ -1,128 +1,69 @@
 * jai-ts-mode
-A tree-sitter major mode for Emacs >= 29.1 providing syntax highlighting,
-indentation, Imenu, structural navigation, xref, completion and Eldoc for Jai.
-See [[file:CHANGELOG.org][what changed in 0.2.0]] for upgrade instructions.
+A Tree-sitter major mode for Jai with highlighting, indentation, Imenu,
+structural navigation, xref, completion and Eldoc. See the [[file:CHANGELOG.org][changelog]].
 
-#+ATTR_HTML: :clear right
 [[file:images/example-highlighting.png]]
 
-Inactive =#if= branches use =font-lock-comment-face= and update as you edit.
-The mode recognizes booleans, integers (zero is false), and literal comparisons
-such as ~#if 1 == 0~. If the condition is unknown, both branches keep their
-normal highlighting.
+** Install
+Use Emacs 29.1+ with Tree-sitter ABI 15 support and
+[[https://github.com/cpoile/tree-sitter-jai][cpoile/tree-sitter-jai]] revision [[https://github.com/cpoile/tree-sitter-jai/commit/e037c118973ac7f9fdb724f9432cd6cec5bc5673][e037c11]] or newer.
 
-#+ATTR_HTML: :clear right
-[[file:images/static-if-false-example.png]]
-
-** Grammar requirement
-This mode is built for [[https://github.com/cpoile/tree-sitter-jai][cpoile/tree-sitter-jai]].
-Use revision [[https://github.com/cpoile/tree-sitter-jai/commit/e037c118973ac7f9fdb724f9432cd6cec5bc5673][e037c11]] or newer. The original =constantitus/tree-sitter-jai=
-grammar has a different tree structure.
-
-Requires Emacs >= 29.1 with tree-sitter ABI 15 support (check with
-=M-: (treesit-library-abi-version)=).
-
-*** Installing the grammar
-With =treesit-install-language-grammar=:
 #+begin_src elisp
 (require 'treesit)
 (add-to-list 'treesit-language-source-alist
              '(jai "https://github.com/cpoile/tree-sitter-jai"))
 #+end_src
-Then run =M-x treesit-install-language-grammar RET jai RET=.
 
-Or build directly from a cloned =tree-sitter-jai= checkout on macOS (for Linux,
-use =-shared -fPIC= and =.so=):
-#+begin_src sh
-dest="$HOME/.emacs.d/tree-sitter"
-mkdir -p "$dest"
-cc -O2 -dynamiclib -Isrc src/parser.c src/scanner.c -o "$dest/libtree-sitter-jai.dylib"
-#+end_src
-Restart Emacs after replacing an already-loaded library and verify
-=M-: (treesit-ready-p 'jai)= returns =t=.
+Run =M-x treesit-install-language-grammar RET jai RET=. After replacing
+a loaded grammar, restart Emacs and check =M-: (treesit-ready-p 'jai)=.
 
-** Installation
-Clone [[https://github.com/cpoile/jai-ts-mode][jai-ts-mode]] and keep all =jai-ts-mode*.el= files together.
-With built-in =use-package=, point =:load-path= at your checkout.
+Clone [[https://github.com/cpoile/jai-ts-mode][jai-ts-mode]] and point =:load-path= at the checkout.
+
 #+begin_src elisp
 (use-package jai-ts-mode
   :load-path "/path/to/jai-ts-mode"
-  :mode "\\.jai\\'")
+  :mode "\\.jai\\'"
+  :bind (:map jai-ts-mode-map
+         ("C-c l r" . jai-ts-mode-rename)
+         ("C-c l u" . jai-ts-mode-undo-rename)))
 #+end_src
 
-You can also load the checkout directly.
+** Source tools
+Use =M-.= for definitions, =M-?= for references, =M-,= to go back and
+=M-TAB= for completion. These and Eldoc use local sources without a
+compiler or language server.
 
-#+begin_src elisp
-(add-to-list 'load-path "/path/to/jai-ts-mode")
-(require 'jai-ts-mode)
-#+end_src
+Toggle with =M-x jai-ts-mode-tools-mode= or set =jai-ts-mode-enable-tools=
+to nil before opening a Jai file. For more options, use
+=M-x customize-group RET jai-ts RET=.
 
-** Optional source tools
-Xref (=M-.=, =M-?=, =M-,=), completion (=M-TAB=) and Eldoc are enabled by
-default. They use local source files without starting a compiler or LSP server.
+| Option                        | Purpose                                      |
+|-------------------------------+----------------------------------------------|
+| =jai-ts-mode-jai-directory=   | SDK root, normally detected via PATH         |
+| =jai-ts-mode-module-path=     | Extra module paths relative to the importer  |
+| =jai-ts-mode-entry-file=      | Absolute path to the application entry       |
+| =jai-ts-mode-reference-scope= | Default ='project=, or ='application= for =#load= |
 
-To turn off all source tools and background indexing, set this before
-opening a Jai file.
+** Rename (experimental)
+Run =M-x jai-ts-mode-rename= on a declaration or use. Buffers stay unsaved.
+Set =jai-ts-mode-rename-preview= to =t= to review a diff before applying edits.
+Use =M-x jai-ts-mode-undo-rename= to reverse the last rename across all
+affected buffers before editing, saving or closing any of them.
 
-#+begin_src elisp
-(setq jai-ts-mode-enable-tools nil)
-#+end_src
+Simple locals are checked in memory. Other renames use =jai= on PATH and
+=jai-ts-mode-rename.jai= beside the Elisp files. The compiler checks the
+project's Jai sources before and after the rename, including unsaved edits.
+Ambiguous or missing bindings stop the rename. Generated names, external
+callers and other builds may be missed.
 
-Use =M-x jai-ts-mode-tools-mode= to toggle the tools in one buffer.
-For finer control, set individual options in your init file or open a
-Jai file with the tools enabled and run =M-x customize-group RET jai-ts RET=.
+The command detects the project root and prefers =jai-ts-mode-entry-file=
+or a nearby =main.jai=. A single =jails.json= root can resolve a shared file.
+Use =C-u= to force compiler checks or =C-u C-u= to choose the root and entry.
 
-| Option                            | Default    | Purpose                                                                |
-|-----------------------------------+------------+------------------------------------------------------------------------|
-| =jai-ts-mode-enable-xref=         | =t=        | Definitions and references                                             |
-| =jai-ts-mode-enable-completion=   | =t=        | Completion at point                                                    |
-| =jai-ts-mode-enable-eldoc=        | =t=        | Call signatures                                                        |
-| =jai-ts-mode-jai-directory=       | =nil=      | SDK root containing =modules/=, detected via =PATH=                    |
-| =jai-ts-mode-module-path=         | =nil=      | Extra module directories, e.g. ='("local_modules")=                    |
-| =jai-ts-mode-entry-file=          | =nil=      | Absolute path to the main file, normally auto-detected                 |
-| =jai-ts-mode-reference-scope=     | ='project= | Use ='application= for the =#load= graph or =nil= to delegate          |
-| =jai-ts-mode-reference-prefilter= | ='auto=    | Use ='elisp= to skip ripgrep or ='ripgrep= to try it on small searches |
-| =jai-ts-mode-index-fast-scan=     | =nil=      | Experimental fast scan of unopened files                               |
-| =jai-ts-mode-snapshot-limit=      | =8=        | Cached editing snapshots. Zero disables retention                      |
-| =jai-ts-mode-index-gc-threshold=  | 16 MiB     | Threshold in bytes. Use =nil= to keep Emacs's GC settings              |
+Jai can execute =#run= code. Press =y= to trust once, =n= to cancel or =A=
+to remember the project. To revoke trust, remove its line from
+=jai-rename-trusted-projects= in your Emacs directory.
 
-Relative module paths start at the importing file's directory.
-
-** Features & optional bindings
-- Defun, sexp, list, and sentence structural navigation via
-  =treesit-thing-settings= on Emacs 30+, plus =jai-ts-mode--prev-defun= /
-  =jai-ts-mode--next-defun=.
-- Imenu for procedures (with full signatures), structs, enums, and constants.
-- Struct/declaration colon alignment via =jai-ts-mode--align-struct=.
-
-With =use-package=, put these bindings in the =:config= section for =jai-ts-mode=.
-
-#+begin_src elisp
-;; Regular Emacs
-(define-key jai-ts-mode-map (kbd "C-M-a") #'jai-ts-mode--prev-defun)
-(define-key jai-ts-mode-map (kbd "C-M-e") #'jai-ts-mode--next-defun)
-(define-key jai-ts-mode-map (kbd "C-M-l") #'align-regexp)
-(define-key jai-ts-mode-map (kbd "C-M-S-l") #'jai-ts-mode--align-struct)
-#+end_src
-
-For sticky function headers, add this after loading [[https://github.com/alphapapa/topsy.el][topsy.el]].
-#+begin_src elisp
-(defun topsy--jai-beginning-of-defun ()
-  "Return the line moved to by `jai-ts-mode--prev-defun'."
-  (when (> (window-start) 1)
-    (save-excursion
-      (goto-char (window-start))
-      (jai-ts-mode--prev-defun)
-      (font-lock-ensure (point) (pos-eol))
-      (buffer-substring (point) (pos-eol)))))
-
-(add-to-list 'topsy-mode-functions '(jai-ts-mode . topsy--jai-beginning-of-defun))
-#+end_src
-
-** Testing
-Run the ERT suite with the compiled parser installed:
-#+begin_src sh
-emacs -Q --batch -l tests/run.el
-#+end_src
-
-See [[file:tests/README.org][SDK checks and benchmarks]] for additional tests.
+** Tests
+Run =emacs -Q --batch -l tests/run.el= with the grammar installed.
+See [[file:tests/README.org][SDK checks and benchmarks]].
