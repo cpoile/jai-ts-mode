@@ -83,6 +83,35 @@
             (kill-buffer buf))))
       (should-not (jai-ts-mode-index-get "fallback" (jai-ts-mode-index-view))))))
 
+(ert-deftest jai-ts-mode-cache-revert-before-conditional-load ()
+  "Replacing a constant with a block must keep the following #load visible."
+  (let ((tail "\n#if TRACING {\n    #load \"trace.jai\";\n}\nmain :: () { write_trace(); }\n"))
+    (jai-ts-mode-test-project
+        (list (cons "main.jai" (concat "TRACING :: true;" tail))
+              '("trace.jai" . "write_trace :: () {}"))
+      (let ((parser (jai-ts-mode--parser))
+            (jai-ts-mode-reference-scope 'application)
+            (main buffer-file-name))
+        (should (jai-ts-mode-index--loads main))
+        (write-region (concat "TRACING :: #run -> bool {\n    for args {}\n    return true;\n}" tail)
+                      nil main nil 'silent)
+        ;; Another change hook can request a parse between the deletion
+        ;; and insertion.  Auto-revert preserves the mode and its parser.
+        (add-hook 'after-change-functions
+                  (lambda (&rest _) (treesit-parser-root-node parser)) nil t)
+        (revert-buffer t t t)
+        (should (eq parser (jai-ts-mode--parser)))
+        (should-not (treesit-parser-included-ranges parser))
+        (goto-char (point-min))
+        (search-forward "#load")
+        (should (equal "compiler_directive" (treesit-node-type (treesit-node-at (- (point) 5) 'jai))))
+        (with-current-buffer (find-file-noselect "trace.jai")
+          (jai-ts-mode)
+          (goto-char (point-min))
+          (should (equal (mapcar #'xref-item-location
+                                 (xref-backend-references 'jai-ts-mode "write_trace"))
+                         (list (xref-make-file-location main 8 13)))))))))
+
 (ert-deftest jai-ts-mode-cache-jump-after-partial-parse ()
   "A full parse can restore missing declarations without a text edit."
   (jai-ts-mode-test-project

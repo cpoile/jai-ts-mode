@@ -217,7 +217,12 @@ condition immediately updates its branches."
 
 (defun jai-ts-mode--string-change (beg end _old)
   "Invalidate earlier syntax when an edit at BEG changes a closing tag."
-  (when (> beg (point-min))
+  ;; A revert may report deletion and insertion separately.  Don't ask
+  ;; Tree-sitter to parse the intermediate buffer with the old text gone.
+  (when (and (> beg (point-min))
+             (not (if (boundp 'revert-buffer-in-progress)
+                      revert-buffer-in-progress
+                    (bound-and-true-p revert-buffer-in-progress-p))))
     (let ((prev (1- beg)))
       (cond
        ((get-text-property prev 'syntax-multiline)
@@ -461,6 +466,23 @@ condition immediately updates its branches."
     )
   "List of tree-sitter node types considered as defuns in Jai mode.")
 
+(defun jai-ts-mode--reparse-after-revert ()
+  "Reparse the reverted Jai buffer without reusing the previous syntax tree."
+  (save-restriction
+    (widen)
+    (let* ((parser (treesit-parser-create 'jai))
+           (ranges (treesit-parser-included-ranges parser)))
+      ;; Auto-revert can leave old subtrees at the wrong offsets.  Parse
+      ;; an empty range first, as treesit.el does for a forced full parse.
+      ;; Keep the parser itself so font-lock and its notifiers stay attached.
+      (unwind-protect
+          (progn
+            (treesit-parser-set-included-ranges parser (list (cons (point-min) (point-min))))
+            (treesit-parser-root-node parser))
+        (treesit-parser-set-included-ranges parser ranges))
+      (treesit-parser-root-node parser)
+      (syntax-ppss-flush-cache (point-min)))))
+
 ;;;###autoload
 (define-derived-mode jai-ts-mode prog-mode "jai"
   "Major mode for editing jai files, powered by tree-sitter."
@@ -470,6 +492,7 @@ condition immediately updates its branches."
   (setq-local font-lock-defaults nil)
   (when (treesit-ready-p 'jai)
     (treesit-parser-create 'jai)
+    (add-hook 'after-revert-hook #'jai-ts-mode--reparse-after-revert nil t)
 
     (setq-local syntax-propertize-function #'jai-ts-mode--syntax-propertize)
     (add-hook 'after-change-functions #'jai-ts-mode--string-change nil t)
