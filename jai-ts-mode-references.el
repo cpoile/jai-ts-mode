@@ -9,7 +9,7 @@
 
 (defcustom jai-ts-mode-reference-scope 'project
   "Where to check references to resolved non-local names.
-Application checks files connected by #load.  Project adds local Jai
+Application checks files connected by #load.  Project adds Jai
 files reported by project.el.  Nil delegates non-local searches."
   :type '(choice (const application) (const project) (const nil))
   :group 'jai-ts)
@@ -100,9 +100,20 @@ Let the ordinary resolver handle reexports and other uncertain cases."
 (defun jai-ts-mode-references--files (graph project)
   (let ((files (mapcar #'car graph)))
     (when project
-      (dolist (path (project-files project))
-        (when (and (string-suffix-p ".jai" path) (not (file-remote-p path)))
-          (push (expand-file-name path (project-root project)) files))))
+      (let* ((process-file-side-effects nil)
+             (root (project-root project))
+             (paths (project-files project)))
+        ;; Some project providers rely on tools only installed locally.
+        (when-let* (((file-remote-p root))
+                    ((not (seq-some (lambda (p) (string-suffix-p ".jai" p)) paths)))
+                    (vc (project-try-vc root))
+                    ((not (equal project vc))))
+          (setq paths (project-files vc)))
+        (dolist (path paths)
+          (when (string-suffix-p ".jai" path)
+            (let ((file (expand-file-name path root)))
+              (when (jai-ts-mode-index-same-host-p file default-directory)
+                (push file files)))))))
     (sort (delete-dups files) #'string<)))
 
 (defun jai-ts-mode-references--matches (name targets &optional pattern)
@@ -153,7 +164,7 @@ Keep only one search, and never retain a source buffer or parser.")
 (defun jai-ts-mode-references--scan (file name targets graph shared escaped scratch misses)
   "Check FILE without running file-local variables, hooks or a language server."
   (let* ((sdk jai-ts-mode-jai-directory) (roots jai-ts-mode-module-path)
-         (entry (and jai-ts-mode-entry-file (expand-file-name jai-ts-mode-entry-file)))
+         (entry (jai-ts-mode-index-entry))
          (version (jai-ts-mode-index--version file))
          (source (and (bufferp (car version)) (car version))))
     (when jai-ts-mode-index--observed (puthash file version jai-ts-mode-index--observed))
@@ -219,7 +230,7 @@ A modified symlink can keep its buffer tick across a change of target."
 
 (defun jai-ts-mode-references--fresh-p (versions)
   "Recheck disk sources, live edits and missing import candidates."
-  (let ((file-name-handler-alist nil)
+  (let ((file-name-handler-alist (and (file-remote-p default-directory) file-name-handler-alist))
         (now (float-time)))
     (cl-loop for path being the hash-keys of versions using (hash-values version)
              always (if (eq version :missing)
@@ -278,7 +289,7 @@ A modified symlink can keep its buffer tick across a change of target."
          (query (and project
                      (list key targets files buffer-file-name default-directory (mapcar #'car graph)
                            jai-ts-mode-entry-file
-                           (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory))
+                           (jai-ts-mode-index-sdk)
                            (copy-sequence jai-ts-mode-module-path))))
          (last jai-ts-mode-references--last))
     (if (and query (equal query (car last)) (jai-ts-mode-references--fresh-p (cadr last)))
@@ -302,7 +313,6 @@ A modified symlink can keep its buffer tick across a change of target."
 (defun jai-ts-mode-references (name node)
   "Return (resolved . XREFS) for a known source name, nil for fallback."
   (when (and jai-ts-mode-reference-scope buffer-file-name
-             (not (file-remote-p buffer-file-name))
              (equal (treesit-node-type node) "identifier")
              (equal name (jai-ts-mode--identifier node)))
     (jai-ts-mode-index-with-gc
@@ -317,7 +327,9 @@ A modified symlink can keep its buffer tick across a change of target."
              (let* ((graph (jai-ts-mode-index--application))
                     (jai-ts-mode-references--aggregate
                      (jai-ts-mode-references--aggregate name targets graph))
-                    (project (and (eq jai-ts-mode-reference-scope 'project) (project-current nil)))
+                    (project (and (eq jai-ts-mode-reference-scope 'project)
+                                  (let ((process-file-side-effects nil))
+                                    (project-current nil))))
                     (escaped (jai-ts-mode--identifier-pattern name))
                     (results (jai-ts-mode-references--search graph project name targets escaped)))
                  ;; Without a project the graph cannot find external importers.

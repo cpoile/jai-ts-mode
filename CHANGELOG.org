@@ -1,5 +1,7 @@
 * Unreleased
 
+- Support TRAMP projects in source navigation, completion, Eldoc and
+  rename. Compiler-checked renames still run Jai locally after trust.
 - Add =jai-ts-mode-previous-definition= and =jai-ts-mode-next-definition=
   to jump to declaration names, including those after an inline =#if=.
 - Add =jai-ts-mode-rename= and =jai-ts-mode-undo-rename=. Simple local

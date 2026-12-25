@@ -31,6 +31,7 @@ Nil preserves both GC settings."
 
 (defcustom jai-ts-mode-jai-directory nil
   "Jai installation directory containing modules/.
+Absolute and ~/ paths refer to the source host, including over TRAMP.
 If nil, look for the compiler in PATH and follow symlinks to its bin directory."
   :type '(choice (const :tag "Detect automatically" nil) directory)
   :group 'jai-ts)
@@ -43,12 +44,38 @@ Relative paths are resolved from the importing file's directory."
 
 (defun jai-ts-mode-index--detect-directory ()
   "Find an installation from a Jai compiler in PATH without executing it."
-  (cl-loop for command in '("jai" "jai-macos" "jai-linux")
-           for exe = (executable-find command)
+  (cl-loop with remote = (file-remote-p default-directory)
+           for command in '("jai" "jai-macos" "jai-linux" "jai.exe")
+           ;; executable-find returns the name local to the remote host.
+           for exe = (if remote
+                         (when-let* ((path (executable-find command t)))
+                           (concat remote path))
+                       (executable-find command))
            when exe
            thereis (let ((root (expand-file-name "../" (file-name-directory
                                                         (file-truename exe)))))
                      (and (file-directory-p (expand-file-name "modules" root)) root))))
+
+(defun jai-ts-mode-index-host-path (path dir)
+  "Interpret absolute PATH on the host of DIR, rejecting foreign hosts.
+Relative names still need to be expanded against the importing directory."
+  (if (not (file-name-absolute-p path)) path
+    (let ((remote (file-remote-p dir)) (host (file-remote-p path)))
+      (cond ((equal remote host) path)
+            ((not host) (concat remote path))))))
+
+(defun jai-ts-mode-index-sdk (&optional dir)
+  "Return the SDK directory for source directory DIR on its own host."
+  (let ((default-directory (or dir (jai-ts-mode-index-directory))))
+    (if jai-ts-mode-jai-directory
+        (jai-ts-mode-index-host-path jai-ts-mode-jai-directory default-directory)
+      (jai-ts-mode-index--detect-directory))))
+
+(defun jai-ts-mode-index-entry ()
+  "Return the configured entry expanded on the current source host."
+  (when-let* ((path (bound-and-true-p jai-ts-mode-entry-file))
+              (entry (jai-ts-mode-index-host-path path (jai-ts-mode-index-directory))))
+    (expand-file-name entry)))
 
 (defun jai-ts-mode-source-directive (node)
   "Return (KIND PATH) for a literal source import or load at NODE.
@@ -84,11 +111,11 @@ library directives and arguments passed to parameterized modules."
       (let ((parent (file-name-directory (directory-file-name dir))))
         (setq dir (unless (equal dir parent) parent))))
     (delete-dups
-     (append (mapcar (lambda (path) (expand-file-name path origin))
-                     jai-ts-mode-module-path)
+     (append (cl-loop for path in jai-ts-mode-module-path
+                      for source = (jai-ts-mode-index-host-path path origin)
+                      when source collect (expand-file-name source origin))
              (nreverse roots)
-             (when-let* ((root (or jai-ts-mode-jai-directory
-                                   (jai-ts-mode-index--detect-directory))))
+             (when-let* ((root (jai-ts-mode-index-sdk origin)))
                (list (expand-file-name "modules" root)))))))
 
 (defvar jai-ts-mode-index--observed nil
@@ -100,6 +127,10 @@ library directives and arguments passed to parameterized modules."
 (defvar jai-ts-mode-index--module-dirs-cache nil
   "Module search directory cache shared across one traversal.")
 
+(defun jai-ts-mode-index-same-host-p (file origin)
+  "Allow source lookups only on the host of ORIGIN, including local files."
+  (equal (file-remote-p file) (file-remote-p origin)))
+
 (defun jai-ts-mode-index--readable-p (file)
   (and (file-regular-p file) (file-readable-p file)))
 
@@ -107,9 +138,11 @@ library directives and arguments passed to parameterized modules."
   "Resolve a source directive SPEC relative to DIR without running Jai."
   (pcase-let* ((`(,kind ,path) spec)
                (path (subst-char-in-string ?\\ ?/ path))
-               (base (expand-file-name path dir))
+               (path (jai-ts-mode-index-host-path path dir))
+               (base (and path (expand-file-name path dir)))
                (files
-                (pcase kind
+                (pcase (and base kind)
+                  ('nil nil)
                   ('module
                    (let ((dirs (if jai-ts-mode-index--module-dirs-cache
                                    (or (gethash dir jai-ts-mode-index--module-dirs-cache)
@@ -123,8 +156,8 @@ library directives and arguments passed to parameterized modules."
                   ('dir (list (expand-file-name "module.jai" base)))
                   (_ (list base)))))
     (seq-find (lambda (file)
-                (unless (file-remote-p file)
-                  (let ((file-name-handler-alist nil))
+                (when (jai-ts-mode-index-same-host-p file dir)
+                  (let ((file-name-handler-alist (and (file-remote-p file) file-name-handler-alist)))
                     (or (jai-ts-mode-index--readable-p file)
                         ;; A new local module can supersede a fallback.
                         (when jai-ts-mode-index--observed
@@ -134,7 +167,7 @@ library directives and arguments passed to parameterized modules."
 
 (defcustom jai-ts-mode-entry-file nil
   "Optional application entry file for reverse #load lookup.
-Use an absolute local path for custom build layouts."
+Use an absolute path on the source host for custom build layouts."
   :type '(choice (const :tag "Discover automatically" nil) file)
   :group 'jai-ts)
 
@@ -1219,8 +1252,10 @@ Stop at EOF or a closing brace.  A BRANCH inherits the enclosing SCOPE."
   "Discover reverse edges in nearby directories without scanning whole trees."
   (let* ((local (not (file-remote-p file)))
          (dir (file-name-directory file))
-         (stops (list "/" (expand-file-name "~/")
-                      (expand-file-name temporary-file-directory)))
+         (stops (if local
+                    (list "/" (expand-file-name "~/") (expand-file-name temporary-file-directory))
+                  (let ((remote (file-remote-p file)))
+                    (list (concat remote "/") (expand-file-name (concat remote "~/"))))))
          parents)
     (dotimes (_ 5)
       (when (and dir (not (member dir stops))
@@ -1229,8 +1264,11 @@ Stop at EOF or a closing brace.  A BRANCH inherits the enclosing SCOPE."
         ;; A newly created sibling can be a reverse #load edge.
         (when jai-ts-mode-index--observed
           (puthash dir (jai-ts-mode-index--version dir) jai-ts-mode-index--observed))
-        (let ((candidates (let ((file-name-handler-alist (if local nil file-name-handler-alist)))
-                            (directory-files dir t "\\.jai\\'" t))))
+        ;; TRAMP can cache the entire listing in one round trip.
+        (let ((candidates (if local
+                              (let ((file-name-handler-alist nil))
+                                (directory-files dir t "\\.jai\\'" t))
+                            (mapcar #'car (directory-files-and-attributes dir t "\\.jai\\'" t)))))
           (dolist (candidate candidates)
             (when (and (not (equal candidate file))
                        (let ((file-name-handler-alist (if local nil file-name-handler-alist)))
@@ -1243,7 +1281,8 @@ Stop at EOF or a closing brace.  A BRANCH inherits the enclosing SCOPE."
                        (member file (jai-ts-mode-index--loads candidate)))
               (push candidate parents))))
         (setq dir (let ((file-name-handler-alist (if local nil file-name-handler-alist)))
-                    (unless (or (file-exists-p (expand-file-name ".git" dir))
+                    (unless (or (equal dir (file-name-directory (directory-file-name dir)))
+                                (file-exists-p (expand-file-name ".git" dir))
                                 (file-exists-p (expand-file-name "module.jai" dir)))
                       (file-name-directory (directory-file-name dir)))))))
     parents))
@@ -1333,11 +1372,11 @@ Reuse ANONYMOUS-ENTRIES for a root without a visited file."
 
 (defun jai-ts-mode-index--sibling-application (file)
   "Find a unique sibling main.jai whose literal #load chain reaches FILE.
-Only probe immediate subdirectories of a local project root."
+Only probe immediate subdirectories of a project root."
   (let* ((dir (file-name-directory file))
          (root (file-name-directory (directory-file-name dir)))
          result)
-    (when (and root (not (file-remote-p file))
+    (when (and root (not (equal dir root))
                (not (member (file-name-nondirectory file) '("main.jai" "module.jai")))
                (jai-ts-mode-index--project-root-p root)
                (file-readable-p root) (file-accessible-directory-p root)
@@ -1359,8 +1398,8 @@ Only probe immediate subdirectories of a local project root."
 (defun jai-ts-mode-index--discover ()
   "Prefer the configured entry point only when it loads this source."
   (let* ((file buffer-file-name)
-         (root (and file jai-ts-mode-entry-file (expand-file-name jai-ts-mode-entry-file)))
-         (graph (and root (not (file-remote-p root))
+         (root (and file (jai-ts-mode-index-entry)))
+         (graph (and root (jai-ts-mode-index-same-host-p root file)
                      (if (file-regular-p root) (jai-ts-mode-index--closure root)
                        (when jai-ts-mode-index--observed
                          (puthash root :missing jai-ts-mode-index--observed))
@@ -1637,9 +1676,9 @@ With INCLUDE-CURRENT keep the whole graph in source order for shared use."
         (cond
          ((or inside (null namespace))
           (setq imported (jai-ts-mode-index--imports aliases (nconc hidden aliases) nil))
-          (when-let* ((sdk (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))
+          (when-let* ((sdk (jai-ts-mode-index-sdk))
                       (file (expand-file-name "modules/Preload.jai" sdk))
-                      ((not (file-remote-p file))))
+                      ((jai-ts-mode-index-same-host-p file (jai-ts-mode-index-directory))))
             (cond ((jai-ts-mode-index--readable-p file)
                    (setq preload (jai-ts-mode-index--exports file)))
                   (jai-ts-mode-index--observed
@@ -1718,8 +1757,7 @@ resolution context.  Ordinary private declarations stay in the overlay."
     ;; Traversal order determines the order of overloads from other files.
     (list (mapcar #'car graph)
           (when (or isolated (seq-intersection private using #'equal)) buffer-file-name)
-          (if jai-ts-mode-jai-directory (expand-file-name jai-ts-mode-jai-directory)
-            (jai-ts-mode-index--detect-directory))
+          (when-let* ((sdk (jai-ts-mode-index-sdk))) (expand-file-name sdk))
           jai-ts-mode-module-path)))
 
 (defun jai-ts-mode-index--dep-signature (entries base)
@@ -1756,7 +1794,8 @@ resolution context.  Ordinary private declarations stay in the overlay."
 (defun jai-ts-mode-index--fresh-p (base checked &optional current-file current-entries graph-entries)
   "Validate BASE, reusing versions CHECKED during the current graph walk.
 Allow CURRENT-FILE to differ when overlaid without changing imports or aliases."
-  (let* ((file-name-handler-alist nil)
+  (let* ((file-name-handler-alist (and (file-remote-p (jai-ts-mode-index-directory))
+                                      file-name-handler-alist))
          (now (float-time))
          (dirs (or jai-ts-mode-index--directories (make-hash-table :test #'equal)))
          (imported (jai-ts-mode-index--base-imported base))
@@ -2143,7 +2182,7 @@ Application and block imports still depend on the calling file.  Inside
 a module, the root and declaring file in NAMESPACE determine visibility."
   (if (and jai-ts-mode-index--inside-views
            (eq (car-safe namespace) 'inside) (nth 1 namespace))
-      (let* ((sdk (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))
+      (let* ((sdk (jai-ts-mode-index-sdk))
              (key (cons (and sdk (expand-file-name sdk)) namespace)))
         (or (gethash key jai-ts-mode-index--inside-views)
             (puthash key (jai-ts-mode-index--dependencies namespace)
@@ -2152,49 +2191,48 @@ a module, the root and declaring file in NAMESPACE determine visibility."
 
 (defun jai-ts-mode-index-view (&optional namespace)
   "Return visible names.  Explicit navigation always validates disk state."
-  (if (file-remote-p (jai-ts-mode-index-directory)) (make-hash-table :test #'equal)
-    (let* ((entries (if jai-ts-mode-index-typing (jai-ts-mode-index--current-source)
-                      (jai-ts-mode-index--file buffer-file-name)))
-           ;; Explicit lookups skip the typing shortcut.  Keep the validated
-           ;; base within the same LRU budget as completion and Eldoc.
-           (key (cond (jai-ts-mode-index-typing (jai-ts-mode-index--key))
-                      ((and buffer-file-name (not namespace) (not jai-ts-mode-index--graph))
-                       'navigation)))
-           (old (and jai-ts-mode-index-typing key (cdr (assoc namespace jai-ts-mode-index--snapshots))))
-           (valid (and old (equal key (nth 0 old))
-                       (or (eq entries (nth 3 old))
-                           (not (and (eq (car-safe namespace) 'inside) (null (nth 1 namespace)))))
-                       (or (eq entries (nth 3 old))
-                           (let ((others (if namespace (cdr (nth 2 old)) (nth 2 old))))
-                             (equal (jai-ts-mode-index--shadowing entries others)
-                                    (jai-ts-mode-index--shadowing (nth 3 old) others))))
-                       (or (< (float-time) (nth 1 old))
-                           (and (not namespace) (not noninteractive) (not (current-idle-time))
-                                (progn (jai-ts-mode-index-warm) t)))))
-           (deps (if valid (nth 2 old)
-                   (jai-ts-mode-index-with-gc
-                    (if (and key (null namespace)) (jai-ts-mode-index--base-for-buffer entries)
-                      (jai-ts-mode-index--namespace-deps namespace)))))
-           (table (cond (namespace (car deps))
-                        ((and valid (eq entries (nth 3 old))) (nth 4 old))
-                        (key (jai-ts-mode-index--file-view deps entries))
-                        (t (jai-ts-mode-index--overlay deps entries)))))
-      ;; A reference search can consume a base built or reused in its own
-      ;; observation scope.  Include that base's imports in the outer check.
-      (when (and jai-ts-mode-index--observed (not valid) (jai-ts-mode-index--base-p deps))
-        (maphash (lambda (path version)
-                   ;; An overlay may already have supplied a newer live edit.
-                   (unless (gethash path jai-ts-mode-index--observed)
-                     (puthash path version jai-ts-mode-index--observed)))
-                 (jai-ts-mode-index--base-versions deps)))
-      (when key
-        (when (and jai-ts-mode-index-typing (not jai-ts-mode-cache--transient))
-          (if valid (cl-incf jai-ts-mode-index--snapshot-hits)
-            (cl-incf jai-ts-mode-index--snapshot-misses)))
-        (jai-ts-mode-cache-store
-         namespace (list key (cond (valid (nth 1 old)) (namespace (+ 3 (float-time)))
-                                   (t (jai-ts-mode-index--base-expires deps))) deps entries table)))
-      table)))
+  (let* ((entries (if jai-ts-mode-index-typing (jai-ts-mode-index--current-source)
+                    (jai-ts-mode-index--file buffer-file-name)))
+         ;; Explicit lookups skip the typing shortcut.  Keep the validated
+         ;; base within the same LRU budget as completion and Eldoc.
+         (key (cond (jai-ts-mode-index-typing (jai-ts-mode-index--key))
+                    ((and buffer-file-name (not namespace) (not jai-ts-mode-index--graph))
+                     'navigation)))
+         (old (and jai-ts-mode-index-typing key (cdr (assoc namespace jai-ts-mode-index--snapshots))))
+         (valid (and old (equal key (nth 0 old))
+                     (or (eq entries (nth 3 old))
+                         (not (and (eq (car-safe namespace) 'inside) (null (nth 1 namespace)))))
+                     (or (eq entries (nth 3 old))
+                         (let ((others (if namespace (cdr (nth 2 old)) (nth 2 old))))
+                           (equal (jai-ts-mode-index--shadowing entries others)
+                                  (jai-ts-mode-index--shadowing (nth 3 old) others))))
+                     (or (< (float-time) (nth 1 old))
+                         (and (not namespace) (not noninteractive) (not (current-idle-time))
+                              (progn (jai-ts-mode-index-warm) t)))))
+         (deps (if valid (nth 2 old)
+                 (jai-ts-mode-index-with-gc
+                  (if (and key (null namespace)) (jai-ts-mode-index--base-for-buffer entries)
+                    (jai-ts-mode-index--namespace-deps namespace)))))
+         (table (cond (namespace (car deps))
+                      ((and valid (eq entries (nth 3 old))) (nth 4 old))
+                      (key (jai-ts-mode-index--file-view deps entries))
+                      (t (jai-ts-mode-index--overlay deps entries)))))
+    ;; A reference search can consume a base built or reused in its own
+    ;; observation scope.  Include that base's imports in the outer check.
+    (when (and jai-ts-mode-index--observed (not valid) (jai-ts-mode-index--base-p deps))
+      (maphash (lambda (path version)
+                 ;; An overlay may already have supplied a newer live edit.
+                 (unless (gethash path jai-ts-mode-index--observed)
+                   (puthash path version jai-ts-mode-index--observed)))
+               (jai-ts-mode-index--base-versions deps)))
+    (when key
+      (when (and jai-ts-mode-index-typing (not jai-ts-mode-cache--transient))
+        (if valid (cl-incf jai-ts-mode-index--snapshot-hits)
+          (cl-incf jai-ts-mode-index--snapshot-misses)))
+      (jai-ts-mode-cache-store
+       namespace (list key (cond (valid (nth 1 old)) (namespace (+ 3 (float-time)))
+                                 (t (jai-ts-mode-index--base-expires deps))) deps entries table)))
+    table))
 
 (defvar jai-ts-mode-index--open-query
   (treesit-query-compile
@@ -2243,7 +2281,7 @@ inside a procedure cannot reuse the previous import's names."
 (defun jai-ts-mode-index-warm ()
   "Prime source data once when the selected buffer is idle.
 Pending input interrupts the traversal.  Completed file scans remain cached."
-  (when (and (not noninteractive) buffer-file-name (not (file-remote-p buffer-file-name)))
+  (when (and (not noninteractive) buffer-file-name)
     (jai-ts-mode-index--cancel)
     (add-hook 'window-buffer-change-functions #'jai-ts-mode-index--on-display nil t)
     (add-hook 'kill-buffer-hook #'jai-ts-mode-index--cancel nil t)

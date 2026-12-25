@@ -36,8 +36,11 @@ numeric prefix to move several definitions at once.
 
 ** Source tools
 Use =M-.= for definitions, =M-?= for references, =M-,= to go back and
-=M-TAB= for completion. These and Eldoc use local sources without a
-compiler or language server.
+=M-TAB= for completion. These and Eldoc read local or TRAMP sources
+without a compiler or language server. In a TRAMP buffer, imports,
+loads and SDK paths resolve on the source host. For example, setting
+=jai-ts-mode-jai-directory= to =~/Jai/= uses each host's home directory.
+The first lookup can take longer while Emacs reads remote dependencies.
 
 Toggle with =M-x jai-ts-mode-tools-mode= or set =jai-ts-mode-enable-tools=
 to nil before opening a Jai file. For more options, use
@@ -65,6 +68,11 @@ callers and other builds may be missed.
 The command detects the project root and prefers =jai-ts-mode-entry-file=
 or a nearby =main.jai=. A single =jails.json= root can resolve a shared file.
 Use =C-u= to force compiler checks or =C-u C-u= to choose the root and entry.
+
+Compiler checks run on the machine running Emacs, including for TRAMP
+projects. They use a temporary copy of the sources and the local Jai SDK.
+Platform-specific code must typecheck there. Edits stay in the original
+buffers and trust applies to the exact project path including the TRAMP host.
 
 Jai can execute =#run= code. Press =y= to trust once, =n= to cancel or =A=
 to remember the project. To revoke trust, remove its line from

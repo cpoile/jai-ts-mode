@@ -9,7 +9,7 @@
 (require 'jai-ts-mode-tools)
 (require 'subr-x)
 
-(defvar jai-ts-mode-entry-file)
+(require 'jai-ts-mode-index)
 
 ;; The token number is stable across the two parses. Character positions
 ;; are for Emacs edits. Only the compiler protocol uses UTF-8 byte columns.
@@ -23,14 +23,15 @@
 
 (defun jai-ts-mode-rename--snapshot (root)
   "Collect source texts, including unsaved buffers, independently of Git."
-  (let ((case-fold-search t)
+  (let ((root (file-name-as-directory (file-truename root)))
+        (case-fold-search t)
         (visiting (make-hash-table :test #'equal))
         files)
     (dolist (buf (buffer-list))
       (with-current-buffer buf
         (when (and buffer-file-name (not (buffer-base-buffer))
                    (string-match-p "\\.jai\\'" buffer-file-name)
-                   (not (file-remote-p buffer-file-name))
+                   (equal (file-remote-p buffer-file-name) (file-remote-p root))
                    (file-in-directory-p buffer-file-name root))
           (let ((path (file-truename buffer-file-name)))
             (when (or (gethash path visiting) (not (verify-visited-file-modtime buf)))
@@ -394,8 +395,9 @@
                                 (file-regular-p (expand-file-name "jails.json" parent)))))))
          (root (if (and detected (not manual)) detected
                  (read-directory-name "Jai project root: " (or detected dir) nil t))))
-    (unless (and (not (file-remote-p root)) (file-in-directory-p buffer-file-name root))
-      (user-error "Choose a local project containing this file"))
+    (unless (and (equal (file-remote-p root) (file-remote-p buffer-file-name))
+                 (file-in-directory-p buffer-file-name root))
+      (user-error "Choose a project containing this file on the same host"))
     (file-name-as-directory (file-truename (expand-file-name root)))))
 
 (defun jai-ts-mode-rename--jails-entry (root sources)
@@ -416,8 +418,8 @@
 
 (defun jai-ts-mode-rename--entry (root sources file manual)
   "Choose an entry for FILE without narrowing the project scan."
-  (let* ((configured (and (bound-and-true-p jai-ts-mode-entry-file)
-                          (file-relative-name (file-truename jai-ts-mode-entry-file) root)))
+  (let* ((configured (when-let* ((entry (jai-ts-mode-index-entry)))
+                       (file-relative-name (file-truename entry) (file-truename root))))
          (mains (seq-filter (lambda (file) (equal (file-name-nondirectory file) "main.jai"))
                             (mapcar #'car sources)))
          (nearby (cl-loop for main in mains
@@ -560,7 +562,10 @@ ROOT is a canonical absolute directory name with a trailing slash."
       (when (file-exists-p file) (insert-file-contents file))
       (or (member root (split-string (buffer-string) "\n" t))
           (pcase (car (read-multiple-choice
-                       (format "Trust %s? (can execute #run code)" root)
+                       (format (if (file-remote-p root)
+                                   "Trust %s? (can execute remote #run code locally)"
+                                 "Trust %s? (can execute #run code)")
+                               root)
                        '((?y "yes" "Run the compiler for this rename only.")
                          (?n "no" "Cancel the rename.")
                          (?A "Always" "Remember this project across Emacs sessions."))))
@@ -589,9 +594,8 @@ ROOT is a canonical absolute directory name with a trailing slash."
                    old new (hash-table-count edits)))))))
 
 (defun jai-ts-mode-rename--run (prefix)
-  (unless (and buffer-file-name (not (file-remote-p buffer-file-name))
-               (jai-ts-mode--parser))
-    (user-error "Rename needs a local Jai source buffer"))
+  (unless (and buffer-file-name (jai-ts-mode--parser))
+    (user-error "Rename needs a Jai source buffer"))
   (save-restriction
     (widen)
     (let* ((node (jai-ts-mode--node-at-point))

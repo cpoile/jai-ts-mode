@@ -968,11 +968,11 @@ Return the first application and following (NAME . ARGUMENT-TEXT) pairs."
   "Read LAYOUT from the SDK, never from a shadowing application declaration.
 Keep ELEMENT in its original scope.  The SDK's data pointer describes the
 storage layout and does not specify the element type of a Jai array."
-  (when-let* ((sdk (or jai-ts-mode-jai-directory (jai-ts-mode-index--detect-directory)))
+  (when-let* ((sdk (jai-ts-mode-index-sdk))
               (file (expand-file-name (if (equal layout "Context_Base")
                                           "modules/Runtime_Support.jai"
                                         "modules/Preload.jai") sdk))
-              ((not (file-remote-p file)))
+              ((jai-ts-mode-index-same-host-p file (jai-ts-mode-index-directory)))
               (module (cons 'module file))
               (entries (jai-ts-mode-types--lookup layout module nil))
               ((length= entries 1))

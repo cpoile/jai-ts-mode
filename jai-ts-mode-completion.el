@@ -7,7 +7,8 @@
 
 (defun jai-ts-mode-completion--module-names (dir)
   "Find single-file and directory-style modules in DIR."
-  (when (and (not (file-remote-p dir)) (file-accessible-directory-p dir))
+  (when (and (jai-ts-mode-index-same-host-p dir (jai-ts-mode-index-directory))
+             (file-accessible-directory-p dir))
     (cl-loop for path in (directory-files dir t directory-files-no-dot-files-regexp t)
              when (and (string-suffix-p ".jai" path) (file-regular-p path))
              collect (file-name-base path)
@@ -20,7 +21,7 @@
 (defun jai-ts-mode-completion--path (quote end)
   "Complete literal import and load paths, including incomplete strings."
   (let ((dir (jai-ts-mode-index-directory)))
-    (when (and (not (file-remote-p dir)) (eq (char-after quote) ?\"))
+    (when (eq (char-after quote) ?\")
       (goto-char quote)
       (skip-chars-backward " \t")
       (let ((finish (point)))
@@ -31,19 +32,21 @@
                              "[ \t]" "" (buffer-substring-no-properties (point) finish)))
                  (prefix (buffer-substring-no-properties (1+ quote) end))
                  (subdir (or (file-name-directory prefix) ""))
-                 (base (expand-file-name subdir dir))
+                 (path (jai-ts-mode-index-host-path subdir dir))
+                 (base (and path (expand-file-name path dir)))
                  (module (equal directive "import"))
                  (directory (equal directive "import,dir"))
                  (items
                   (cond
+                   ((not base) nil)
                    (module
                     (delete-dups
                      (cl-mapcan (lambda (root)
                                   (jai-ts-mode-completion--module-names
-                                   (expand-file-name subdir root)))
+                                   (expand-file-name path root)))
                                 (jai-ts-mode-index-module-dirs dir))))
                    ((and (or directory (member directive '("load" "import,file")))
-                         (not (file-remote-p base)) (file-accessible-directory-p base))
+                         (jai-ts-mode-index-same-host-p base dir) (file-accessible-directory-p base))
                     (cl-loop for name in (file-name-all-completions "" base)
                              unless (member name '("./" "../"))
                              when (or (string-suffix-p "/" name)
