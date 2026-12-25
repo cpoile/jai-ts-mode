@@ -41,6 +41,9 @@ without a compiler or language server. In a TRAMP buffer, imports,
 loads and SDK paths resolve on the source host. For example, setting
 =jai-ts-mode-jai-directory= to =~/Jai/= uses each host's home directory.
 The first lookup can take longer while Emacs reads remote dependencies.
+Large project reference searches use =rg= on the source host when available.
+On remote hosts without =rg=, the mode tries =grep=. Emacs checks visiting
+buffers and any files the search tool could not rule out.
 
 Toggle with =M-x jai-ts-mode-tools-mode= or set =jai-ts-mode-enable-tools=
 to nil before opening a Jai file. For more options, use

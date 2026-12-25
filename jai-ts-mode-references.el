@@ -97,18 +97,28 @@ Let the ordinary resolver handle reexports and other uncertain cases."
                                        (and call jai-ts-mode-references--aggregate))
                              jai-ts-mode-references--shared))))))))
 
+(defvar tramp-verbose)
+
+(defun jai-ts-mode-references--project-files (project)
+  "List PROJECT files quietly when VC probes optional remote metadata."
+  ;; TRAMP reports a missing .gitmodules even when project.el handles it.
+  ;; Unhandled errors still propagate to the caller.
+  (if (file-remote-p (project-root project))
+      (let ((tramp-verbose 0)) (project-files project))
+    (project-files project)))
+
 (defun jai-ts-mode-references--files (graph project)
   (let ((files (mapcar #'car graph)))
     (when project
       (let* ((process-file-side-effects nil)
              (root (project-root project))
-             (paths (project-files project)))
+             (paths (jai-ts-mode-references--project-files project)))
         ;; Some project providers rely on tools only installed locally.
         (when-let* (((file-remote-p root))
                     ((not (seq-some (lambda (p) (string-suffix-p ".jai" p)) paths)))
                     (vc (project-try-vc root))
                     ((not (equal project vc))))
-          (setq paths (project-files vc)))
+          (setq paths (jai-ts-mode-references--project-files vc)))
         (dolist (path paths)
           (when (string-suffix-p ".jai" path)
             (let ((file (expand-file-name path root)))
@@ -264,7 +274,8 @@ A modified symlink can keep its buffer tick across a change of target."
                                         entries)
                               'private 'shared)
                      members))
-          (jai-ts-mode-ripgrep-prefilter files name misses)
+          (unless (file-remote-p default-directory)
+            (jai-ts-mode-ripgrep-prefilter files name misses))
           (dolist (file files)
             (let ((kind (gethash file members)))
               (when (and (eq kind 'shared) (not shared))
@@ -282,10 +293,14 @@ A modified symlink can keep its buffer tick across a change of target."
 
 (defun jai-ts-mode-references--search (graph project name targets escaped)
   "Reuse at most one project result, after checking membership and dependencies."
-  (let* ((files (jai-ts-mode-references--files graph project))
+  (let* ((root (and project (project-root project)))
+         (all (jai-ts-mode-references--files graph project))
+         (files (if (and root (file-remote-p root) (jai-ts-mode-index-same-host-p root default-directory))
+                    (jai-ts-mode-ripgrep-remote-candidates all name root)
+                  all))
          (key (list name escaped jai-ts-mode-reference-prefilter
                     coding-system-for-read (copy-tree file-coding-system-alist)
-                    (if project (project-root project) default-directory)))
+                    (or root default-directory)))
          (query (and project
                      (list key targets files buffer-file-name default-directory (mapcar #'car graph)
                            jai-ts-mode-entry-file
