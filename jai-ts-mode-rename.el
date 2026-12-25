@@ -117,26 +117,90 @@
                      (jai-ts-mode-rt-targets token) :test #'equal))))
     (_ (user-error "Invalid Jai compiler reference record"))))
 
-(defun jai-ts-mode-rename--analyze (sources entry old new)
-  "Run the compiler in a fresh mirror and return the bound token vector."
+(defun jai-ts-mode-rename--compiler ()
+  "Find Jai on the source host. Return the path as seen by that host."
+  (or (if (not (file-remote-p default-directory))
+          (executable-find "jai")
+        (let* ((windows (executable-find "cygpath" t))
+               (name (cond (windows "jai.exe")
+                           ((with-temp-buffer
+                              (and (eq 0 (process-file "uname" nil t nil "-s"))
+                                   (equal (string-trim (buffer-string)) "Darwin")))
+                            "jai-macos")
+                           (t "jai-linux"))))
+          (or (when-let* ((sdk (and jai-ts-mode-jai-directory (jai-ts-mode-index-sdk)))
+                          (exe (expand-file-name (concat "bin/" name) sdk))
+                          ((file-executable-p exe)))
+                (file-local-name exe))
+              (unless windows (executable-find "jai" t))
+              (executable-find name t))))
+      (user-error "Cannot find Jai on the source host")))
+
+(defun jai-ts-mode-rename--temp-directory (windows)
+  "Make a private working directory on the source host.
+MSYS can create directories but rejects TRAMP's explicit chmod."
+  (if (not windows) (make-nearby-temp-file "jai-rename-" t)
+    (let ((default-directory (file-name-as-directory (temporary-file-directory))))
+      (with-temp-buffer
+        (unless (eq 0 (process-file "mktemp" nil t nil "-d" "jai-rename-XXXXXXXXXX"))
+          (user-error "Cannot create temporary Jai directory"))
+        (let ((name (string-trim (buffer-string))))
+          (unless (string-match-p "\\`jai-rename-[a-zA-Z0-9]\\{10\\}\\'" name)
+            (user-error "Invalid temporary directory name"))
+          (expand-file-name name))))))
+
+(defun jai-ts-mode-rename--mkdir (dir windows)
+  (if windows
+      (unless (eq 0 (process-file "mkdir" nil nil nil "-p" (file-local-name (expand-file-name dir))))
+        (user-error "Cannot create Jai directory %s" dir))
+    (make-directory dir t)))
+
+(defun jai-ts-mode-rename--compiler-directory (windows)
+  "Return the compiler working directory, translating MSYS paths on WINDOWS."
+  (let ((dir (file-local-name default-directory)))
+    (if windows
+        ;; MSYS paths (especially /tmp) may be unrelated to drive paths.
+        (with-temp-buffer
+          (unless (eq 0 (process-file "cygpath" nil t nil "-am" dir))
+            (user-error "Cannot translate the remote Jai build directory"))
+          (file-name-as-directory (string-trim (buffer-string))))
+      dir)))
+
+(defun jai-ts-mode-rename--analyze (sources entry old new compiler)
+  "Run COMPILER in a fresh mirror and return the bound token vector."
   (let* ((locations (make-hash-table :test #'equal))
          (tokens (jai-ts-mode-rename--inventory sources old new locations))
          (helper (expand-file-name "jai-ts-mode-rename.jai" jai-ts-mode-tools--directory))
-         (root (file-name-as-directory (file-truename (make-temp-file "jai-rename-" t))))
-         (default-directory root)
+         (remote (file-remote-p default-directory))
+         (windows (and remote (string-suffix-p ".exe" compiler t)))
+         (temp (jai-ts-mode-rename--temp-directory windows))
+         (root (file-name-as-directory (expand-file-name "project" temp)))
          (coding-system-for-write 'utf-8-unix)
          (coding-system-for-read 'utf-8))
     (unwind-protect
-        (progn
+        (let ((default-directory (file-name-as-directory (file-truename temp))))
+          (unless (equal remote (file-remote-p default-directory))
+            (user-error "Cannot create a temporary directory on the source host"))
+          (when remote
+            (let ((copy (expand-file-name "jai-ts-mode-rename.jai")))
+              ;; Straight can install the helper as a symlink to a local checkout.
+              (copy-file (file-truename helper) copy)
+              (setq helper copy)))
+          (jai-ts-mode-rename--mkdir root windows)
           (with-temp-buffer
-            (pcase-dolist (`(,file . ,text) sources)
-              (when-let* ((dir (file-name-directory file))) (make-directory dir t))
-              (write-region text nil file nil 'silent)))
+            (let ((default-directory root) dirs)
+              (pcase-dolist (`(,file . ,text) sources)
+                (when-let* ((dir (file-name-directory file)) ((not (member dir dirs))))
+                  (jai-ts-mode-rename--mkdir dir windows)
+                  (push dir dirs))
+                (write-region text nil file nil 'silent))))
           (with-temp-buffer
-            (let* ((main (expand-file-name entry root))
-                   (modules (expand-file-name "modules" (file-name-directory main)))
-                   (status (call-process "jai" nil '(t t) nil helper "-quiet" "-no_color"
-                                         "-" main root modules))
+            (let* ((native-root (concat (jai-ts-mode-rename--compiler-directory windows) "project/"))
+                   (main (concat native-root entry))
+                   (modules (concat (file-name-directory main) "modules"))
+                   (default-directory root)
+                   (status (process-file compiler nil '(t t) nil (file-local-name helper)
+                                         "-quiet" "-no_color" "-" main native-root modules))
                    (case-fold-search nil))
               (goto-char (point-min))
               (unless (and (equal status 0) (re-search-forward "^JAI-REF-DONE\r?$" nil t))
@@ -153,7 +217,7 @@
               (while (re-search-forward "^JAI-REF\t\\(.*\\)$" nil t)
                 (jai-ts-mode-rename--record
                  (split-string (string-trim-right (match-string 1) "\r") "\t" nil)
-                 root locations old new))))
+                 native-root locations old new))))
           ;; A metaprogram can rewrite its own inputs during typechecking.
           (unless (equal (sort (copy-sequence sources)
                                (lambda (a b) (string< (car a) (car b))))
@@ -167,7 +231,7 @@
                                     (jai-ts-mode-rt-name token)
                                     (jai-ts-mode-rt-file token) (jai-ts-mode-rt-line token))))
           tokens)
-      (delete-directory root t))))
+      (delete-directory temp t))))
 
 (defun jai-ts-mode-rename--replace (edits new &optional offset)
   "Apply EDITS in reverse source order to the current, widened buffer."
@@ -198,7 +262,8 @@
 
 (defun jai-ts-mode-rename--plan (sources entry file pos old new)
   "Return (EDITS PROPOSED) only after verifying both compilations."
-  (let* ((before (jai-ts-mode-rename--analyze sources entry old new))
+  (let* ((compiler (jai-ts-mode-rename--compiler))
+         (before (jai-ts-mode-rename--analyze sources entry old new compiler))
          (origin (seq-find (lambda (tok)
                              (and (equal file (jai-ts-mode-rt-file tok))
                                   (= pos (jai-ts-mode-rt-pos tok))
@@ -223,7 +288,7 @@
           (insert (cdr source))
           (jai-ts-mode-rename--replace changes new)
           (setcdr source (buffer-string)))))
-    (jai-ts-mode-rename--verify before (jai-ts-mode-rename--analyze proposed entry old new)
+    (jai-ts-mode-rename--verify before (jai-ts-mode-rename--analyze proposed entry old new compiler)
                                 target new)
     (list edits proposed)))
 
@@ -556,14 +621,16 @@ ROOT is a canonical absolute directory name with a trailing slash."
   (when (string-match-p "[\r\n]" root)
     (user-error "Cannot record trust for a multiline project path"))
   (let ((file (locate-user-emacs-file "jai-rename-trusted-projects"))
+        ;; Older TRAMP entries authorized local execution only.
+        (grant (if (file-remote-p root) (concat "remote " root) root))
         (coding-system-for-read 'utf-8)
         (coding-system-for-write 'utf-8-unix))
     (with-temp-buffer
       (when (file-exists-p file) (insert-file-contents file))
-      (or (member root (split-string (buffer-string) "\n" t))
+      (or (member grant (split-string (buffer-string) "\n" t))
           (pcase (car (read-multiple-choice
                        (format (if (file-remote-p root)
-                                   "Trust %s? (can execute remote #run code locally)"
+                                   "Trust %s? (can execute #run code on the remote host)"
                                  "Trust %s? (can execute #run code)")
                                root)
                        '((?y "yes" "Run the compiler for this rename only.")
@@ -572,14 +639,14 @@ ROOT is a canonical absolute directory name with a trailing slash."
             (?y t)
             (?A
              (goto-char (point-max))
-             (write-region (concat (unless (bolp) "\n") root "\n") nil file t 'silent)
+             (write-region (concat (unless (bolp) "\n") grant "\n") nil file t 'silent)
              t))))))
 
 (defun jai-ts-mode-rename--project (manual pos old new)
-  (unless (executable-find "jai") (user-error "Cannot find jai on PATH"))
   (unless (file-readable-p (expand-file-name "jai-ts-mode-rename.jai" jai-ts-mode-tools--directory))
     (user-error "Install jai-ts-mode-rename.jai alongside jai-ts-mode-tools.el"))
   (let* ((root (jai-ts-mode-rename--root manual))
+         (default-directory root)
          (file (file-relative-name (file-truename buffer-file-name) root))
          (sources (jai-ts-mode-rename--snapshot root))
          (entry (jai-ts-mode-rename--entry root sources file manual)))
