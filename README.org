@@ -24,9 +24,15 @@ Clone [[https://github.com/cpoile/jai-ts-mode][jai-ts-mode]] and point =:load-pa
   :load-path "/path/to/jai-ts-mode"
   :mode "\\.jai\\'"
   :bind (:map jai-ts-mode-map
+         ("C-M-a" . jai-ts-mode-previous-definition)
+         ("C-M-e" . jai-ts-mode-next-definition)
          ("C-c l r" . jai-ts-mode-rename)
          ("C-c l u" . jai-ts-mode-undo-rename)))
 #+end_src
+
+With these bindings, =C-M-a= and =C-M-e= jump to the names of procedures,
+structs and enums, including declarations after an inline =#if=. Use a
+numeric prefix to move several definitions at once.
 
 ** Source tools
 Use =M-.= for definitions, =M-?= for references, =M-,= to go back and

@@ -629,23 +629,34 @@ align with the := at the end, not at the beginning."
           (eval cmd)
           (deactivate-mark))))))
 
-(defun jai-ts-mode--prev-defun (&optional arg)
-  "Move back ARG definitions, or forward if ARG is negative."
+(defun jai-ts-mode-previous-definition (&optional arg)
+  "Move back ARG definition names, or forward if ARG is negative.
+Count procedures, structs and enums.  Land on the name even when
+the declaration is indented or follows an inline #if directive."
   (interactive "p")
-  (beginning-of-defun (or arg 1))
-  (back-to-indentation))
+  ;; Keep the node start instead of backing up over indentation.
+  (let ((treesit-defun-skipper #'ignore)
+        (count (or arg 1)))
+    ;; From an inline #if prefix, the first match is still on this line.
+    (when (and (< count 0)
+               (let ((end (line-end-position)))
+                 (save-excursion
+                   (and (beginning-of-defun-raw -1) (<= (point) end)))))
+      (setq count (1- count)))
+    (beginning-of-defun-raw count)))
 
-(defun jai-ts-mode--next-defun ()
-  "Go to next proc."
-  (interactive)
-  (jai-ts-mode--prev-defun -1))
+(defun jai-ts-mode-next-definition (&optional arg)
+  "Move forward ARG definition names, or backward if ARG is negative.
+Starting on an inline #if prefix skips the declaration on that line."
+  (interactive "p")
+  (jai-ts-mode-previous-definition (- (or arg 1))))
 
 ;;
 ;; Example bindings:
 ;;
 ;; (map! :map jai-ts-mode-map
-;;       "C-M-a" #'jai-ts-mode--prev-defun
-;;       "C-M-e" #'jai-ts-mode--next-defun
+;;       "C-M-a" #'jai-ts-mode-previous-definition
+;;       "C-M-e" #'jai-ts-mode-next-definition
 ;;       "C-M-l" #'align-regexp
 ;;       "C-M-S-l" #'jai-ts-mode--align-struct)
 
