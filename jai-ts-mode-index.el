@@ -132,7 +132,10 @@ library directives and arguments passed to parameterized modules."
   (equal (file-remote-p file) (file-remote-p origin)))
 
 (defun jai-ts-mode-index--readable-p (file)
-  (and (file-regular-p file) (file-readable-p file)))
+  ;; TRAMP can answer the existence check inside `file-regular-p' from
+  ;; cached attributes.  Asking in the other order costs a round trip.
+  (and (or (not (file-remote-p file)) (file-attributes file))
+       (file-regular-p file) (file-readable-p file)))
 
 (defun jai-ts-mode-index-resolve (spec dir)
   "Resolve a source directive SPEC relative to DIR without running Jai."
@@ -1232,13 +1235,16 @@ Stop at EOF or a closing brace.  A BRANCH inherits the enclosing SCOPE."
            entries))))))
 
 (defun jai-ts-mode-index--loads (file)
-  "Read only candidate loaders on a cold reverse lookup."
+  "Find #load edges, reusing indexed remote sources on the forward walk."
   (let ((key (jai-ts-mode-index--version file))
         (old (gethash file jai-ts-mode-index--edges)))
     (when jai-ts-mode-index--observed (puthash file key jai-ts-mode-index--observed))
     (unless (equal key (car old))
       (let ((loads
              (when (or (bufferp (car key))
+                       ;; Index the first download instead of fetching a
+                       ;; sibling again when the application loads it.
+                       (file-remote-p file)
                        (with-temp-buffer
                          (insert-file-contents file)
                          (search-forward "#load" nil t)))
@@ -1773,7 +1779,7 @@ resolution context.  Ordinary private declarations stay in the overlay."
 (defun jai-ts-mode-index--unchanged-p (file previous &optional now)
   "Check FILE against PREVIOUS, including import search precedence."
   (if (eq previous :missing)
-      (not (and (file-attributes file) (jai-ts-mode-index--readable-p file)))
+      (not (jai-ts-mode-index--readable-p file))
     (let ((now-ver (jai-ts-mode-index--version file now)))
       (and now-ver
            (if (bufferp (car now-ver))

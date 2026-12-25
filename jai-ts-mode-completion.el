@@ -5,18 +5,47 @@
 (require 'jai-ts-mode-doc)
 (require 'jai-ts-mode-context)
 
+(defconst jai-ts-mode-completion--module-script
+  "for f in * .[!.]* ..?*; do
+  if [ -d \"$f\" ]; then
+    [ -f \"$f/module.jai\" ] || f=\"$f/\"
+  elif [ -f \"$f\" ]; then
+    case \"$f\" in
+      .jai) ;;
+      *.jai) f=${f%.jai} ;;
+      *) continue ;;
+    esac
+  else
+    continue
+  fi
+  printf '%s\\0' \"$f\"
+done"
+  "List module names with NUL separators, without interpolating paths.")
+
+(defun jai-ts-mode-completion--remote-modules (dir)
+  "Classify modules in DIR in one remote call, or return nil for fallback."
+  (let ((default-directory (file-name-as-directory dir))
+        (process-file-side-effects nil))
+    (condition-case nil
+        (with-temp-buffer
+          (when (and (eq 0 (process-file "sh" nil t nil "-c" jai-ts-mode-completion--module-script))
+                     (eq (char-before (point-max)) 0))
+            (split-string (buffer-string) "\0" t)))
+      (file-error nil))))
+
 (defun jai-ts-mode-completion--module-names (dir)
   "Find single-file and directory-style modules in DIR."
   (when (and (jai-ts-mode-index-same-host-p dir (jai-ts-mode-index-directory))
              (file-accessible-directory-p dir))
-    (cl-loop for path in (directory-files dir t directory-files-no-dot-files-regexp t)
-             when (and (string-suffix-p ".jai" path) (file-regular-p path))
-             collect (file-name-base path)
-             else when (and (file-directory-p path)
-                            (file-regular-p (expand-file-name "module.jai" path)))
-             collect (file-name-nondirectory path)
-             else when (file-directory-p path)
-             collect (concat (file-name-nondirectory path) "/"))))
+    (or (and (file-remote-p dir) (jai-ts-mode-completion--remote-modules dir))
+        (cl-loop for path in (directory-files dir t directory-files-no-dot-files-regexp t)
+                 when (and (string-suffix-p ".jai" path) (file-regular-p path))
+                 collect (file-name-base path)
+                 else when (and (file-directory-p path)
+                                (file-regular-p (expand-file-name "module.jai" path)))
+                 collect (file-name-nondirectory path)
+                 else when (file-directory-p path)
+                 collect (concat (file-name-nondirectory path) "/")))))
 
 (defun jai-ts-mode-completion--path (quote end)
   "Complete literal import and load paths, including incomplete strings."
