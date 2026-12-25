@@ -115,6 +115,41 @@ main :: (s: S) { s.| }"))))
     (search-forward "print(local")
     (should (jai-ts-mode-xref-local-p "local"))))
 
+(ert-deftest jai-ts-mode-conditional-inline-local ()
+  "A local declared after #if is visible in later statements of its block."
+  (jai-ts-mode-test-project
+      '(("main.jai" . "DX12 :: struct { viewport: int; }
+run :: () {
+    #if OS == .WINDOWS  gpu: DX12;
+    while true {
+        #if OS == .WINDOWS {
+            aspect := gpu.viewport;
+        }
+    }
+}"))
+    (search-forward "aspect := gpu")
+    (should (equal '(("main.jai" 3 24)) (jai-ts-mode-test-targets "gpu")))
+    (search-forward "viewport")
+    (should (equal '(("main.jai" 1 17)) (jai-ts-mode-test-targets "viewport")))
+    (search-backward "gpu:")
+    (should (equal '(("main.jai" 6 22)) (jai-ts-mode-test-targets "gpu" t)))))
+
+(ert-deftest jai-ts-mode-conditional-inline-shadowing ()
+  "Keep the outer binding in the initializer, the other arm and after the block."
+  (jai-ts-mode-test-project
+      '(("main.jai" . "run :: (value: int) {
+    {
+        #if FLAG value := value; else print(value);
+        print(value);
+    }
+    print(value);
+}"))
+    (search-forward ":= value")
+    (should (equal '(("main.jai" 1 8)) (jai-ts-mode-test-targets "value")))
+    (dolist (target '((1 8) (3 17) (1 8)))
+      (search-forward "print(value")
+      (should (equal (list (cons "main.jai" target)) (jai-ts-mode-test-targets "value"))))))
+
 (ert-deftest jai-ts-mode-conditional-alias-return ()
   (should-not (jai-ts-mode-inference-test
                "V :: struct { wrong: int; }

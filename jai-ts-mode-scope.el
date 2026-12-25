@@ -168,22 +168,25 @@ When ROOT is non-nil, use it to avoid parent walks on direct body locals."
                       root
                     (jai-ts-mode--procedure decl)))
            scope start)
+      (when (equal (treesit-node-type parent) "using_statement")
+        (setq parent (treesit-node-parent parent)))
       (pcase kind
-        ("mixed_assignment"
+        ((or "variable_declaration" "mixed_assignment")
+         ;; An inline #if adds the variable to the surrounding block.
+         ;; Keep the outer binding in the initializer and any else arm.
+         (setq start (treesit-node-end decl))
+         (while (equal (treesit-node-type parent) "static_if_statement")
+           (setq start (treesit-node-end parent)
+                 parent (treesit-node-parent parent)))
          (when (and owner (jai-ts-mode--block-start parent)
-                    (jai-ts-mode-declaration-name-p id))
-           (setq scope parent start (treesit-node-end decl))))
-        ((or "variable_declaration" "const_declaration" "procedure_declaration"
-             "struct_declaration" "enum_declaration")
-         (when (equal (treesit-node-type parent) "using_statement")
-           (setq parent (treesit-node-parent parent)))
+                    (if (equal kind "mixed_assignment")
+                        (jai-ts-mode-declaration-name-p id)
+                      (not (jai-ts-mode--member-owner decl))))
+           (setq scope parent)))
+        ((or "const_declaration" "procedure_declaration" "struct_declaration" "enum_declaration")
          (when (and owner (setq start (jai-ts-mode--block-start parent))
                     (not (jai-ts-mode--member-owner decl)))
-           (setq scope parent)
-           ;; A variable initializer can refer to the outer binding.
-           (if (equal kind "variable_declaration")
-               (setq start (treesit-node-end decl))
-             (setq owner nil))))
+           (setq scope parent owner nil)))
         ("iterator_binding"
          (setq scope (treesit-node-child-by-field-name parent "body")))
         ((and "parameter"
